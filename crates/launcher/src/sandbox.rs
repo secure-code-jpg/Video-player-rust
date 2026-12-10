@@ -3,8 +3,8 @@
 use std::{collections::HashMap, fmt, future::poll_fn, path::Path, pin::Pin, time::Duration};
 
 use zbus::{
-    Address, Connection, Fd, address::Transport, connection::Builder,
-    export::futures_core::Stream, proxy::SignalStream, wire::Value,
+    Address, Connection, Fd, Variant, address::Transport, connection::Builder,
+    export::futures_core::Stream, proxy::SignalStream,
 };
 use zruntime::SharedRuntime;
 
@@ -43,7 +43,7 @@ trait Flatpak {
         fds: &HashMap<u32, Fd<'_>>,
         envs: &HashMap<&str, &str>,
         flags: u32,
-        options: &HashMap<&str, Value<'_>>,
+        options: &HashMap<&str, Variant<'_>>,
     ) -> zbus::Result<u32>;
 
     fn spawn_signal(&self, pid: u32, signal: u32, to_process_group: bool) -> zbus::Result<()>;
@@ -148,7 +148,7 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
     let argv = [c"/app/bin/player".to_bytes_with_nul()];
     let options = HashMap::from([(
         "sandbox-flags",
-        Value::from(SHARE_DISPLAY | SHARE_SOUND | SHARE_GPU),
+        Variant::from(SHARE_DISPLAY | SHARE_SOUND | SHARE_GPU),
     )]);
     portal
         .spawn(
