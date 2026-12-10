@@ -78,9 +78,8 @@ impl Mpv {
             return Err(io::Error::other("The worker already has a video."));
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
-        self.client.load(&uri)?;
         self.media = Some(media);
-        Ok(())
+        self.client.load(&uri)
     }
 
     /// Wait for launcher shutdown or native events without a polling timer.
