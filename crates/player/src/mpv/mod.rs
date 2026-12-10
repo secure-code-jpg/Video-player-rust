@@ -2,11 +2,15 @@
 
 mod ffi;
 
+pub(crate) use ffi::{GlResolver, WindowContext};
+
 use std::{
     ffi::CString,
+    ffi::c_void,
     fs::File,
     io,
     os::fd::{AsFd, AsRawFd},
+    ptr::NonNull,
 };
 
 use protocol::{Incoming, Message, Sender};
@@ -24,6 +28,17 @@ pub(crate) struct Mpv {
 
 impl Mpv {
     pub(crate) fn new() -> io::Result<Self> {
+        Self::with_output(false)
+    }
+
+    pub(crate) fn open_window_context(
+        display: NonNull<c_void>,
+        resolve: &GlResolver,
+    ) -> io::Result<WindowContext> {
+        WindowContext::new(Self::with_output(true)?.client, display, resolve)
+    }
+
+    fn with_output(windowed: bool) -> io::Result<Self> {
         let mut client = ffi::Client::create()?;
         // The packaged build excludes scripts, OSC and yt-dlp at compile time.
         for (name, value) in [
@@ -40,9 +55,9 @@ impl Mpv {
             (c"demuxer-lavf-o", c"format_whitelist=[mov,matroska]"),
             (c"vd", c"hevc,libdav1d,av1"),
             (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
-            // The rendering and audio paths are introduced in later phases.
-            (c"vo", c"null"),
-            (c"ao", c"null"),
+            (c"vo", if windowed { c"libmpv" } else { c"null" }),
+            (c"ao", if windowed { c"pulse" } else { c"null" }),
+            (c"hwdec", if windowed { c"vaapi" } else { c"no" }),
         ] {
             client.set_startup_option(name, value)?;
         }
