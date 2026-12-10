@@ -18,7 +18,7 @@ jobs:
             - name: Install Flatpak tooling
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils
+                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils
             - name: T049–T059 Validate packaging inputs
               run: |
                   cd "$RUNNER_TEMP/source"
