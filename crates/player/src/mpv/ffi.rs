@@ -19,13 +19,17 @@ use std::{
 
 use rustix::event::{EventfdFlags, eventfd};
 
-const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
 const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
 const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
 const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_FLAG: c_int = 3;
+const MPV_FORMAT_DOUBLE: c_int = 5;
 const DECODER_PROPERTY: u64 = 1;
+const POSITION_PROPERTY: u64 = 2;
+const DURATION_PROPERTY: u64 = 3;
+const PAUSE_PROPERTY: u64 = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_END_FILE_REASON_EOF: c_uint = 0;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
@@ -59,6 +63,9 @@ pub(crate) enum Event {
     Shutdown,
     EndOfFile,
     SoftwareDecoding(bool),
+    Position(Option<f64>),
+    Duration(Option<f64>),
+    Paused(bool),
     CommandFailed(c_int),
     Other,
 }
@@ -74,6 +81,7 @@ pub(crate) enum Action {
     TogglePause,
     SeekBack,
     SeekForward,
+    SeekTo(f64),
     VolumeDown,
     VolumeUp,
     ToggleMute,
@@ -329,7 +337,7 @@ impl WindowContext {
     }
 
     pub(crate) fn act(&mut self, action: Action) -> io::Result<()> {
-        let speed;
+        let parameter;
         let args = match action {
             Action::TogglePause => [
                 c"cycle".as_ptr(),
@@ -349,6 +357,21 @@ impl WindowContext {
                 c"relative".as_ptr(),
                 ptr::null(),
             ],
+            Action::SeekTo(seconds) => {
+                if !seconds.is_finite() || seconds < 0.0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Invalid seek position.",
+                    ));
+                }
+                parameter = CString::new(format!("{seconds:.6}")).map_err(io::Error::other)?;
+                [
+                    c"seek".as_ptr(),
+                    parameter.as_ptr(),
+                    c"absolute+exact".as_ptr(),
+                    ptr::null(),
+                ]
+            }
             Action::VolumeDown => [
                 c"add".as_ptr(),
                 c"volume".as_ptr(),
@@ -368,12 +391,12 @@ impl WindowContext {
                 ptr::null(),
             ],
             Action::Speed(percent) => {
-                speed = CString::new(format!("{}.{:02}", percent / 100, percent % 100))
+                parameter = CString::new(format!("{}.{:02}", percent / 100, percent % 100))
                     .map_err(io::Error::other)?;
                 [
                     c"set".as_ptr(),
                     c"speed".as_ptr(),
-                    speed.as_ptr(),
+                    parameter.as_ptr(),
                     ptr::null(),
                 ]
             }
@@ -393,20 +416,22 @@ impl WindowContext {
         if self.media.is_some() {
             return Err(io::Error::other("The worker already has a video."));
         }
-        // SAFETY: This initialized handle is exclusively owned, and the name
-        // is static. The fixed ID identifies the returned property events.
-        let result = unsafe {
-            mpv_observe_property(
-                self.client.handle.as_ptr(),
-                DECODER_PROPERTY,
-                c"hwdec-current".as_ptr(),
-                MPV_FORMAT_STRING,
-            )
-        };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not observe the active decoder ({result})."
-            )));
+        for (id, name, format) in [
+            (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
+            (POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE),
+            (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
+            (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
+        ] {
+            // SAFETY: This initialized handle is exclusively owned, and each
+            // name is static. Fixed IDs identify the property events.
+            let result = unsafe {
+                mpv_observe_property(self.client.handle.as_ptr(), id, name.as_ptr(), format)
+            };
+            if result < 0 {
+                return Err(io::Error::other(format!(
+                    "Could not observe playback state ({result})."
+                )));
+            }
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
         *self.media = Some(media);
@@ -566,25 +591,11 @@ impl Client {
             MPV_EVENT_NONE => Ok(Event::Empty),
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
             MPV_EVENT_COMMAND_REPLY if event.error < 0 => Ok(Event::CommandFailed(event.error)),
-            MPV_EVENT_PROPERTY_CHANGE if event.reply_userdata == DECODER_PROPERTY => {
-                // SAFETY: This event ID has a property payload with the same
-                // lifetime as the parent event. STRING data points to a char*.
+            MPV_EVENT_PROPERTY_CHANGE => {
+                // SAFETY: This event ID carries a property with the same lifetime as the event.
                 let property = unsafe { event.data.cast::<EventProperty>().as_ref() };
-                let value = property
-                    .filter(|property| property.format == MPV_FORMAT_STRING)
-                    .and_then(|property| unsafe {
-                        // SAFETY: The requested format supplies a live char*
-                        // to a NUL-terminated string until the next event call.
-                        property
-                            .data
-                            .cast::<*const c_char>()
-                            .as_ref()
-                            .and_then(|pointer| {
-                                (!pointer.is_null()).then(|| CStr::from_ptr(*pointer))
-                            })
-                    });
-                Ok(value.map_or(Event::Other, |value| {
-                    Event::SoftwareDecoding(value == c"no")
+                Ok(property.map_or(Event::Other, |property| {
+                    property_event(event.reply_userdata, property)
                 }))
             }
             MPV_EVENT_END_FILE => {
@@ -603,6 +614,45 @@ impl Client {
             }
             _ => Ok(Event::Other),
         }
+    }
+}
+
+fn property_event(id: u64, property: &EventProperty) -> Event {
+    match (id, property.format) {
+        (DECODER_PROPERTY, MPV_FORMAT_STRING) => {
+            // SAFETY: This format supplies a char* to a NUL-terminated string
+            // with the enclosing event's lifetime.
+            let value = unsafe {
+                property
+                    .data
+                    .cast::<*const c_char>()
+                    .as_ref()
+                    .and_then(|pointer| (!pointer.is_null()).then(|| CStr::from_ptr(*pointer)))
+            };
+            value.map_or(Event::Other, |value| {
+                Event::SoftwareDecoding(value == c"no")
+            })
+        }
+        (POSITION_PROPERTY | DURATION_PROPERTY, format) => {
+            let seconds = if format == MPV_FORMAT_DOUBLE {
+                // SAFETY: The checked format supplies one double for this event.
+                unsafe { property.data.cast::<f64>().as_ref().copied() }
+                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            } else {
+                None
+            };
+            if id == POSITION_PROPERTY {
+                Event::Position(seconds)
+            } else {
+                Event::Duration(seconds)
+            }
+        }
+        (PAUSE_PROPERTY, MPV_FORMAT_FLAG) => {
+            // SAFETY: The checked format supplies one int for this event.
+            unsafe { property.data.cast::<c_int>().as_ref() }
+                .map_or(Event::Other, |flag| Event::Paused(*flag != 0))
+        }
+        _ => Event::Other,
     }
 }
 
