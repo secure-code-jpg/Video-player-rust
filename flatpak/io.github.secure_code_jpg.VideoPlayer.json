@@ -70,7 +70,7 @@
                 }
             ],
             "post-install": [
-                "install -Dm0644 LICENSE \"$FLATPAK_DEST/share/licenses/libplacebo/LICENSE\""
+                "install -Dm0644 ../LICENSE \"$FLATPAK_DEST/share/licenses/libplacebo/LICENSE\""
             ]
         },
         {
@@ -130,7 +130,7 @@
                 }
             ],
             "post-install": [
-                "install -Dm0644 LICENSE.GPL \"$FLATPAK_DEST/share/licenses/libmpv/LICENSE.GPL\""
+                "install -Dm0644 ../LICENSE.GPL \"$FLATPAK_DEST/share/licenses/libmpv/LICENSE.GPL\""
             ]
         },
         {
