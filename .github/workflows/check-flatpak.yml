@@ -1,4 +1,4 @@
-name: Validate sandboxed worker startup
+name: Probe worker isolation and descriptor forwarding
 
 on:
     push:
@@ -37,7 +37,30 @@ jobs:
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
                   appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
-            - name: T067–T081 Exercise sandboxed startup and fail-closed behavior
+            - name: Build a test worker and explicitly forward one read-only descriptor
+              run: |
+                  cd "$RUNNER_TEMP/source"
+                  cp tools/sandbox-probe.rs crates/player/src/main.rs
+                  python3 - <<'PY'
+                  from pathlib import Path
+
+                  file = Path("crates/launcher/src/sandbox.rs")
+                  original = file.read_text()
+                  call = "    let pid = spawn_player(&portal, &HashMap::new()).await?;"
+                  assert original.count(call) == 1
+                  fixture = """    let pid = {
+                      let fixture = std::fs::File::open("/tmp/video-player-private-sentinel")
+                          .map_err(Error::Runtime)?;
+                      let stderr = std::io::stderr();
+                      let descriptors = HashMap::from([
+                          (9, Fd::Borrowed(std::os::fd::AsFd::as_fd(&fixture))),
+                          (2, Fd::Borrowed(std::os::fd::AsFd::as_fd(&stderr))),
+                      ]);
+                      spawn_player(&portal, &descriptors).await?
+                  };"""
+                  file.write_text(original.replace(call, fixture))
+                  PY
+            - name: Test worker isolation in the installed Flatpak
               run: |
                   cd "$RUNNER_TEMP/source"
                   dbus-run-session -- bash -euo pipefail <<'PROBE'
@@ -66,14 +89,22 @@ jobs:
                   unset DISPLAY
                   export WAYLAND_DISPLAY=wayland-ci
                   weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
-                  trap 'kill "$!" 2>/dev/null || true' EXIT
+                  weston_pid=$!
+                  python3 -m http.server 47852 --bind 127.0.0.1 --directory "$RUNNER_TEMP/wayland-runtime" > "$RUNNER_TEMP/listener.log" 2>&1 &
+                  listener_pid=$!
+                  trap 'kill "$weston_pid" "$listener_pid" 2>/dev/null || true' EXIT
+                  for attempt in {1..100}; do
+                      curl --fail --silent http://127.0.0.1:47852/ > /dev/null && break
+                      sleep 0.1
+                  done
+                  curl --fail --silent http://127.0.0.1:47852/ > /dev/null
                   for attempt in {1..100}; do
                       test ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || break
                       sleep 0.1
                   done
                   test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
                   flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
-                  timeout 20s flatpak run --user "$app_id"
+                  timeout 20s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -c 'printf "%s\n" "selected descriptor" > /tmp/video-player-private-sentinel; exec /app/bin/launcher'
                   if timeout 20s flatpak run --user --env=DBUS_SESSION_BUS_ADDRESS=unix:path=/missing-portal-bus "$app_id" > "$RUNNER_TEMP/no-portal.log" 2>&1; then
                       echo "Launcher unexpectedly succeeded without the portal"
                       exit 1
