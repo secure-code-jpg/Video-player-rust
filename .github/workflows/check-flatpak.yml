@@ -79,6 +79,9 @@ jobs:
                   packet_offset=$(ffprobe -v error -select_streams v:0 -show_entries packet=pos -of csv=p=0 "$RUNNER_TEMP/build/files/large-offset.mp4" | sed -n '1p')
                   test "$packet_offset" -gt 2147483647
                   cp tools/mpv-large-seek-test.c "$RUNNER_TEMP/build/files/mpv-large-seek-test.c"
+                  install -d "$RUNNER_TEMP/build/files/codec-matrix"
+                  sh tools/codec-matrix.sh "$RUNNER_TEMP/build/files/codec-matrix"
+                  cp tools/mpv-codec-matrix.c "$RUNNER_TEMP/build/files/mpv-codec-matrix.c"
                   flatpak build "$RUNNER_TEMP/build" sh -eu -c '
                       export PKG_CONFIG_PATH=/app/lib/pkgconfig
                       pkg-config --modversion mpv libass libplacebo libavcodec libavfilter libavformat libavutil libswresample libswscale
@@ -131,6 +134,8 @@ jobs:
                       /tmp/mpv-probe
                       cc -std=c11 -Wall -Wextra -Werror /app/mpv-large-seek-test.c -o /tmp/mpv-large-seek-test $(pkg-config --cflags --libs mpv)
                       timeout 10s /tmp/mpv-large-seek-test
+                      cc -std=c11 -Wall -Wextra -Werror /app/mpv-codec-matrix.c -o /tmp/mpv-codec-matrix $(pkg-config --cflags --libs mpv libavcodec)
+                      timeout 35s /tmp/mpv-codec-matrix
                   '
                   flatpak info --user --show-commit org.freedesktop.Sdk//26.08
                   flatpak run --user --command=sh org.freedesktop.Sdk//26.08 -eu -c '
