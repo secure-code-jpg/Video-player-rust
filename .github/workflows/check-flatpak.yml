@@ -104,6 +104,11 @@ jobs:
                   #include <stddef.h>
                   #include <mpv/client.h>
                   #include <mpv/render_gl.h>
+                  _Static_assert(MPV_EVENT_COMMAND_REPLY == 5 && MPV_EVENT_PROPERTY_CHANGE == 22 &&
+                                 MPV_FORMAT_STRING == 1, "playback event constants");
+                  _Static_assert(_Generic(&mpv_command_async, int (*)(mpv_handle *, uint64_t, const char **): 1, default: 0), "async command signature");
+                  _Static_assert(_Generic(&mpv_observe_property, int (*)(mpv_handle *, uint64_t, const char *, mpv_format): 1, default: 0), "observe signature");
+                  _Static_assert(sizeof(mpv_event_property) == 24 && offsetof(mpv_event_property, data) == 16, "property event layout");
                   _Static_assert(sizeof(mpv_render_param) == 16 && offsetof(mpv_render_param, data) == 8, "render parameter layout");
                   _Static_assert(sizeof(mpv_opengl_init_params) == 16 && offsetof(mpv_opengl_init_params, get_proc_address_ctx) == 8, "OpenGL init layout");
                   _Static_assert(MPV_RENDER_PARAM_API_TYPE == 1 && MPV_RENDER_PARAM_OPENGL_INIT_PARAMS == 2 &&
