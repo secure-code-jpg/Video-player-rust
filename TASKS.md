@@ -211,25 +211,25 @@ GitHub+1
 
 - [x] **T066.** Query the supported portal version and capabilities.
 
-- [ ] **T067.** Implement restricted sandbox creation.
+- [x] **T067.** Implement restricted sandbox creation. The app requires Flatpak 1.18.6 or later for the patched Spawn portal.
 
-- [ ] **T068.** Enable the sandbox and network-isolation spawn flags.
+- [x] **T068.** Enable the sandbox and network-isolation spawn flags.
 
-- [ ] **T069.** Enable only the necessary sandbox resource-sharing flags for display, sound and GPU.
+- [x] **T069.** Enable only the necessary sandbox resource-sharing flags for display, sound and GPU.
 
-- [ ] **T070.** Do not enable the sandbox flag granting session-bus access.
+- [x] **T070.** Do not enable the sandbox flag granting session-bus access.
 
-- [ ] **T071.** Use a fixed executable path.
+- [x] **T071.** Use a fixed executable path.
 
-- [ ] **T072.** Construct a minimal environment without forwarding arbitrary user environment variables.
+- [x] **T072.** Construct a minimal environment without forwarding arbitrary user environment variables.
 
-- [ ] **T073.** Prevent inheritance of unnecessary file descriptors.
+- [x] **T073.** Prevent inheritance of unnecessary file descriptors.
 
-- [ ] **T074.** Implement explicit file descriptor forwarding.
+- [x] **T074.** Implement explicit file descriptor forwarding.
 
-- [ ] **T075.** Implement player startup supervision.
+- [x] **T075.** Implement player startup supervision.
 
-- [ ] **T076.** Implement player exit detection.
+- [x] **T076.** Implement player exit detection.
 
 - [ ] **T077.** Implement clean worker termination.
 
