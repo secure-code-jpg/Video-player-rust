@@ -23,10 +23,11 @@ pub enum Sender {
     Worker,
 }
 
-/// A validated message or an owned read-only subtitle descriptor.
+/// A validated control message or an owned, read-only regular media descriptor.
 #[derive(Debug)]
 pub enum Incoming {
     Control(Message),
+    Video(OwnedFd),
     Subtitle(OwnedFd),
 }
 
@@ -37,7 +38,9 @@ pub fn send_control(
     message: Message,
     descriptor: Option<BorrowedFd<'_>>,
 ) -> io::Result<()> {
-    if (message == Message::SubtitleDescriptor) != descriptor.is_some() {
+    if matches!(&message, Message::VideoDescriptor | Message::SubtitleDescriptor)
+        != descriptor.is_some()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "The packet and descriptor do not match.",
@@ -118,6 +121,7 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
         | Message::Closing
         | Message::WorkerError(_) => Sender::Worker,
         Message::SelectionCancelled
+        | Message::VideoDescriptor
         | Message::SubtitleDescriptor
         | Message::SelectionFailed(_)
         | Message::Shutdown => Sender::Launcher,
@@ -127,22 +131,31 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
     }
 
     match (message, descriptor) {
+        (Message::VideoDescriptor, Some(descriptor)) => {
+            validate_media_descriptor(&descriptor)?;
+            Ok(Some(Incoming::Video(descriptor)))
+        }
         (Message::SubtitleDescriptor, Some(descriptor)) => {
-            let metadata = fstat(&descriptor)?;
-            let flags = fcntl_getfl(&descriptor)?;
-            if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-                || flags & OFlags::ACCMODE != OFlags::RDONLY
-                || flags.contains(OFlags::PATH)
-            {
-                return Err(invalid_data("Expected a readable, read-only regular file."));
-            }
+            validate_media_descriptor(&descriptor)?;
             Ok(Some(Incoming::Subtitle(descriptor)))
         }
-        (Message::SubtitleDescriptor, None) | (_, Some(_)) => Err(invalid_data(
-            "The control packet and descriptor do not match.",
-        )),
+        (Message::VideoDescriptor | Message::SubtitleDescriptor, None) | (_, Some(_)) => {
+            Err(invalid_data("The control packet and descriptor do not match."))
+        }
         (message, None) => Ok(Some(Incoming::Control(message))),
     }
+}
+
+fn validate_media_descriptor(descriptor: &OwnedFd) -> io::Result<()> {
+    let metadata = fstat(descriptor)?;
+    let flags = fcntl_getfl(descriptor)?;
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+        || flags & OFlags::ACCMODE != OFlags::RDONLY
+        || flags.contains(OFlags::PATH)
+    {
+        return Err(invalid_data("Expected a readable, read-only regular file."));
+    }
+    Ok(())
 }
 
 fn invalid_data(message: &'static str) -> io::Error {
@@ -175,6 +188,19 @@ mod tests {
         let mut contents = String::new();
         File::from(descriptor).read_to_string(&mut contents)?;
         assert!(contents.starts_with("[package]"));
+        Ok(())
+    }
+
+    #[test]
+    fn video_descriptor_is_delivered_to_the_worker() -> io::Result<()> {
+        let (launcher, worker) = control_socket_pair()?;
+        let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+        send_control(&launcher, Message::VideoDescriptor, Some(source.as_fd()))?;
+        let incoming = receive_control(&worker, Sender::Launcher)?;
+        let Some(Incoming::Video(descriptor)) = incoming else {
+            panic!("expected a video descriptor");
+        };
+        assert!(fstat(&descriptor)?.st_size > 0);
         Ok(())
     }
 

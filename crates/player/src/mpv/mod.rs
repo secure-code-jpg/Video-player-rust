@@ -4,11 +4,7 @@ mod ffi;
 
 pub(crate) use ffi::{Action, Event, GlResolver, WindowContext};
 
-use rustix::{
-    fs::{Mode, OFlags, open},
-    io::Errno,
-};
-use std::{ffi::c_void, fs::File, io, ptr::NonNull};
+use std::{ffi::c_void, io, ptr::NonNull};
 
 pub(crate) fn open_window_context(
     display: NonNull<c_void>,
@@ -41,24 +37,3 @@ pub(crate) fn open_window_context(
     WindowContext::new(client, display, resolve)
 }
 
-/// Reopen the trusted launcher's fixed inherited slot before libmpv opens any FDs.
-pub(crate) fn inherited_video() -> io::Result<Option<File>> {
-    let path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
-    let descriptor = match open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(descriptor) => descriptor,
-        Err(Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let file = File::from(descriptor);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Expected a regular video file.",
-        ));
-    }
-    Ok(Some(file))
-}
