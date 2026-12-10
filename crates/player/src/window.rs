@@ -76,6 +76,10 @@ pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
                     status: None,
                     software_decoding: false,
                     speed: 100,
+                    position: None,
+                    duration: None,
+                    scrub: None,
+                    paused: false,
                     playback_error: playback_error_ref,
                     paint_error: Arc::new(OnceLock::new()),
                 }))
@@ -163,6 +167,10 @@ struct PlayerWindow<'a> {
     status: Option<String>,
     software_decoding: bool,
     speed: u16,
+    position: Option<f64>,
+    duration: Option<f64>,
+    scrub: Option<f64>,
+    paused: bool,
     playback_error: &'a RefCell<Option<io::Error>>,
     paint_error: Arc<OnceLock<io::Error>>,
 }
@@ -242,6 +250,30 @@ impl PlayerWindow<'_> {
         }
     }
 
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let Some(duration) = self.duration.filter(|duration| *duration > 0.0) else {
+            return;
+        };
+        let mut position = self
+            .scrub
+            .or(self.position)
+            .unwrap_or_default()
+            .clamp(0.0, duration);
+        ui.horizontal(|ui| {
+            ui.label(format_time(position));
+            let slider = ui.add(egui::Slider::new(&mut position, 0.0..=duration).show_value(false));
+            if slider.drag_started() || slider.dragged() {
+                self.scrub = Some(position);
+            }
+            if slider.drag_stopped() || (slider.changed() && self.scrub.is_none()) {
+                self.scrub = None;
+                self.position = Some(position);
+                self.playback_action(Action::SeekTo(position));
+            }
+            ui.label(format_time(duration));
+        });
+    }
+
     fn fail(&self, context: &egui::Context, error: io::Error) {
         self.playback_error.replace(Some(error));
         context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -264,6 +296,9 @@ impl eframe::App for PlayerWindow<'_> {
                     Ok(Event::Empty) => break,
                     Ok(Event::Other) => {}
                     Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
+                    Ok(Event::Position(position)) => self.position = position,
+                    Ok(Event::Duration(duration)) => self.duration = duration,
+                    Ok(Event::Paused(paused)) => self.paused = paused,
                     Ok(Event::CommandFailed(code)) => {
                         self.status = Some(format!("Playback command failed ({code})."));
                     }
@@ -331,7 +366,10 @@ impl eframe::App for PlayerWindow<'_> {
                     ui.horizontal_wrapped(|ui| {
                         for (label, action) in [
                             ("−5 s", Action::SeekBack),
-                            ("Play / pause", Action::TogglePause),
+                            (
+                                if self.paused { "Play" } else { "Pause" },
+                                Action::TogglePause,
+                            ),
                             ("+5 s", Action::SeekForward),
                             ("Volume −", Action::VolumeDown),
                             ("Volume +", Action::VolumeUp),
@@ -349,6 +387,7 @@ impl eframe::App for PlayerWindow<'_> {
                             ui.label("Software decoding");
                         }
                     });
+                    self.timeline(ui);
                 });
             });
         }
@@ -360,5 +399,17 @@ impl eframe::App for PlayerWindow<'_> {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+fn format_time(seconds: f64) -> String {
+    let seconds = seconds as u64;
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    let seconds = seconds % 60;
+    if hours == 0 {
+        format!("{minutes}:{seconds:02}")
+    } else {
+        format!("{hours}:{minutes:02}:{seconds:02}")
     }
 }
