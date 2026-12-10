@@ -158,15 +158,15 @@ cargo tree --workspace --duplicates
 
 - [x] **T048.** Verify the compiler version provided by that extension. The Freedesktop 26.08 extension provided Rust 1.98.0 in the hosted probe. The application build still requires the pinned Rust 1.100.1.
 
-- [ ] **T049.** Select a unique permanent application ID.
+- [x] **T049.** Select a unique permanent application ID.
 
-- [ ] **T050.** Create the Flatpak manifest.
+- [x] **T050.** Create the Flatpak manifest. The build downloads checksummed Rust 1.100.1 components and restores locked crate sources before compiling offline inside the SDK.
 
-- [ ] **T051.** Configure the launcher as the application's entry point.
+- [x] **T051.** Configure the launcher as the application's entry point.
 
-- [ ] **T052.** Package the player as a separate executable under `/app/bin/`.
+- [x] **T052.** Package the player as a separate executable under `/app/bin/`.
 
-- [ ] **T053.** Configure only the proposed necessary runtime permissions:
+- [x] **T053.** Configure only the proposed necessary runtime permissions:
 
 ```
 finish-args:
@@ -175,17 +175,17 @@ finish-args:
   - --device=dri
 ```
 
-- [ ] **T054.** Do not grant network sharing.
+- [x] **T054.** Do not grant network sharing.
 
-- [ ] **T055.** Do not grant home, host or Downloads filesystem access.
+- [x] **T055.** Do not grant home, host or Downloads filesystem access.
 
-- [ ] **T056.** Do not grant X11 or fallback-X11 access.
+- [x] **T056.** Do not grant X11 or fallback-X11 access.
 
-- [ ] **T057.** Do not grant unrestricted session or system D-Bus access.
+- [x] **T057.** Do not grant unrestricted session or system D-Bus access.
 
-- [ ] **T058.** Do not grant microphone or other additional device permissions explicitly.
+- [x] **T058.** Do not grant microphone or other additional device permissions explicitly.
 
-- [ ] **T059.** Create a minimal desktop entry without file associations or file-path arguments.
+- [x] **T059.** Create a minimal desktop entry without file associations or file-path arguments.
 
 - [ ] **T060.** Create minimal AppStream metadata.
 
