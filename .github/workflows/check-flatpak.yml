@@ -17,8 +17,11 @@ jobs:
                   git -C "$RUNNER_TEMP/source" checkout --detach "$GITHUB_SHA"
             - name: Install Flatpak and Wayland test tooling
               run: |
+                  sudo add-apt-repository --yes ppa:flatpak/stable
                   sudo apt-get update
                   sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston
+                  flatpak --version
+                  dpkg --compare-versions "$(dpkg-query -W -f='${Version}' flatpak)" ge 1.18.6
             - name: Check launcher and host rejection
               run: |
                   cd "$RUNNER_TEMP/source"
