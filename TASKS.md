@@ -584,9 +584,9 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [ ] **T153.** Verify access to the necessary DRM render device.
 
-- [ ] **T154.** Initialise the Wayland-compatible EGL/OpenGL rendering environment.
+- [x] **T154.** Initialise the Wayland-compatible EGL/OpenGL rendering environment.
 
-- [ ] **T155.** Configure MPV to attempt direct VA-API hardware decoding.
+- [x] **T155.** Configure MPV to attempt direct VA-API hardware decoding.
 
 - [ ] **T156.** Verify hardware decoding using MPV properties and host-side Intel GPU monitoring.
 
@@ -602,6 +602,8 @@ Flatpak provides an Intel VA-API runtime extension, and MPV's OpenGL rendering i
 Flatpak documentation+1
 
 
+
+The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver access, hardware decoding, and zero-copy checks still require an Intel test system. [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
 
 ### **Proposed playback configuration**
 
@@ -632,25 +634,25 @@ GPU-to-CPU frame downloads can significantly increase memory bandwidth and CPU c
 
 ## **Phase 12 — egui and GPU rendering**
 
-- [ ] **T160.** Create the initial eframe window with the Glow renderer.
+- [x] **T160.** Create the initial eframe window with the Glow renderer.
 
-- [ ] **T161.** Verify native Wayland operation without XWayland.
+- [x] **T161.** Verify native Wayland operation without XWayland.
 
-- [ ] **T162.** Create the MPV OpenGL rendering context using the current graphics context and required native display handles.
+- [x] **T162.** Create the MPV OpenGL rendering context using the current graphics context and required native display handles.
 
-- [ ] **T163.** Integrate MPV rendering through an egui Glow paint callback or equivalent minimal supported integration.
+- [x] **T163.** Integrate MPV rendering through an egui Glow paint callback or equivalent minimal supported integration.
 
-- [ ] **T164.** Render video directly into an appropriate framebuffer.
+- [x] **T164.** Render video directly into an appropriate framebuffer.
 
 - [ ] **T165.** Preserve the OpenGL state required by both MPV and egui.
 
-- [ ] **T166.** Use at most one necessary intermediate video render texture initially.
+- [x] **T166.** Use at most one necessary intermediate video render texture initially.
 
 - [ ] **T167.** Allocate render targets only when their required size changes.
 
 - [ ] **T168.** Handle resize, minimisation, HiDPI and fullscreen correctly.
 
-- [ ] **T169.** Connect MPV frame-update notifications to event-driven repaint requests.
+- [x] **T169.** Connect MPV frame-update notifications to event-driven repaint requests.
 
 - [ ] **T170.** Ensure paused and idle playback does not continuously redraw.
 
@@ -725,31 +727,31 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 ## **Phase 13 — User interface implementation**
 
-- [ ] **T172.** Implement a black empty-player background.
+- [x] **T172.** Implement a black empty-player background.
 
-- [ ] **T173.** Implement the top-left Open button.
+- [x] **T173.** Implement the top-left Open button.
 
-- [ ] **T174.** Connect the button to the trusted launcher's file-selection request.
+- [x] **T174.** Connect the button to the trusted launcher's file-selection request.
 
 - [ ] **T175.** Implement the top title bar with supported Wayland window controls.
 
-- [ ] **T176.** Implement a compact bottom control overlay.
+- [x] **T176.** Implement a compact bottom control overlay.
 
-- [ ] **T177.** Implement the play and pause button.
+- [x] **T177.** Implement the play and pause button.
 
-- [ ] **T178.** Implement backward and forward seek buttons.
+- [x] **T178.** Implement backward and forward seek buttons.
 
-- [ ] **T179.** Implement the volume and mute controls.
+- [x] **T179.** Implement the volume and mute controls.
 
 - [ ] **T180.** Implement a subtitle menu.
 
-- [ ] **T181.** Implement the playback speed indicator.
+- [x] **T181.** Implement the playback speed indicator.
 
-- [ ] **T182.** Implement the fullscreen control.
+- [x] **T182.** Implement the fullscreen control.
 
-- [ ] **T183.** Implement the playback timeline.
+- [x] **T183.** Implement the playback timeline.
 
-- [ ] **T184.** Implement elapsed and total playback time.
+- [x] **T184.** Implement elapsed and total playback time.
 
 - [ ] **T185.** Automatically hide unnecessary overlays during playback after an initial three-second inactivity timeout. Wake only for relevant input, frame updates or a scheduled timeout.
 
@@ -761,11 +763,11 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [ ] **T188.** Implement all playback commands through explicit Rust functions.
 
-- [ ] **T189.** Implement keyboard shortcuts.
+- [x] **T189.** Implement keyboard shortcuts.
 
-- [ ] **T190.** Implement integer-based playback speed control.
+- [x] **T190.** Implement integer-based playback speed control.
 
-- [ ] **T191.** Implement seek-request coalescing to avoid sending excessive commands while dragging the timeline.
+- [x] **T191.** Implement seek-request coalescing to avoid sending excessive commands while dragging the timeline.
 
 - [ ] **T192.** Implement end-of-file handling and reset the player to an appropriate idle state.
 
