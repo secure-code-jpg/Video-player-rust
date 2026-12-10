@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read},
     time::{Duration, Instant},
 };
@@ -13,12 +13,28 @@ fn main() -> io::Result<()> {
     let control = io::stdin();
     protocol::validate_control_socket(&control)?;
     protocol::send_control(&control, Message::Ready, None)?;
-    match File::open(format!("/proc/self/fd/{}", protocol::VIDEO_FD)) {
+    let descriptor_path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
+    match File::open(&descriptor_path) {
         Ok(mut video) => {
             let mut selected = String::new();
             video.read_to_string(&mut selected)?;
-            assert_eq!(selected, "selected descriptor\n");
-            eprintln!("VIDEO_PLAYER_SELECTED_DESCRIPTOR");
+            match selected.as_str() {
+                "selected descriptor\n" => eprintln!("VIDEO_PLAYER_SELECTED_DESCRIPTOR"),
+                "write isolation fixture\n" => {
+                    let result = OpenOptions::new().write(true).open(&descriptor_path);
+                    assert!(
+                        result.is_err_and(|error| {
+                            matches!(
+                                error.kind(),
+                                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                            )
+                        }),
+                        "The isolated worker must be denied writable access to the fixture"
+                    );
+                    eprintln!("VIDEO_PLAYER_WRITE_ISOLATION");
+                }
+                _ => return Err(io::Error::other("Unexpected descriptor contents")),
+            }
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

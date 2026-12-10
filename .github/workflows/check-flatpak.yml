@@ -109,4 +109,9 @@ jobs:
                       exec /app/bin/launcher
                   ' 2>&1 | tee "$RUNNER_TEMP/selection.log"
                   grep -Fx VIDEO_PLAYER_SELECTED_DESCRIPTOR "$RUNNER_TEMP/selection.log"
+                  timeout 25s flatpak run --user --command=sh "$app_id" -eu -c '
+                      printf "%s\n" "write isolation fixture" > /tmp/video-player-chooser-fixture.mkv
+                      exec /app/bin/launcher
+                  ' 2>&1 | tee "$RUNNER_TEMP/write-isolation.log"
+                  grep -Fx VIDEO_PLAYER_WRITE_ISOLATION "$RUNNER_TEMP/write-isolation.log"
                   PROBE
