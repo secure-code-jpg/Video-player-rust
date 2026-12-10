@@ -3,8 +3,8 @@
 use std::{collections::HashMap, fmt, future::poll_fn, path::Path, pin::Pin, time::Duration};
 
 use zbus::{
-    Address, Connection, Fd, Value, address::Transport, connection::Builder,
-    export::futures_core::Stream, proxy::SignalStream,
+    Address, Connection, Fd, address::Transport, connection::Builder,
+    export::futures_core::Stream, proxy::SignalStream, wire::Value,
 };
 use zruntime::SharedRuntime;
 
