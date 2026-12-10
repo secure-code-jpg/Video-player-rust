@@ -529,23 +529,25 @@ Any unsupported security-critical option must be investigated. Do not silently i
 
 ## **Phase 10 — Container and codec restrictions**
 
-- [ ] **T144.** Establish the final container and codec allowlist.
+- [x] **T144.** Establish the final container and codec allowlist.
 
-- [ ] **T145.** Validate the actual container format inside the restricted worker rather than trusting filename extensions.
+- [x] **T145.** Validate the actual container format inside the restricted worker rather than trusting filename extensions.
 
-- [ ] **T146.** Restrict MPV's available demuxers where supported, accounting for its built-in Matroska demuxer.
+- [x] **T146.** Restrict MPV's available demuxers where supported, accounting for its built-in Matroska demuxer.
 
-- [ ] **T147.** Investigate a reduced FFmpeg build supporting only the required media components.
+- [x] **T147.** Investigate a reduced FFmpeg build supporting only the required media components.
 
-- [ ] **T148.** Enable the required video decoders, audio decoders, parsers, hardware acceleration components and filters.
+- [x] **T148.** Enable the required video decoders, audio decoders, parsers, hardware acceleration components and filters.
 
-- [ ] **T149.** Disable unnecessary FFmpeg demuxers, protocols and decoders where compatible.
+- [x] **T149.** Disable unnecessary FFmpeg demuxers, protocols and decoders where compatible.
 
-- [ ] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface.
+- [x] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface.
 
-- [ ] **T151.** Test the complete allowed format matrix.
+- [x] **T151.** Test the complete allowed format matrix.
 
-### **Initial video codec allowlist**
+The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and applies fixed audio and video decoder lists. Files are probed by content. The installed test decoded each listed audio and video codec in both MP4 and MKV, rejected H.264 in a valid MKV, and rejected AAC in a standalone ADTS file renamed to `.mkv`. FFmpeg still groups WebM with Matroska and related formats with MOV. Separate subtitle loading and Intel hardware verification are tracked in their respective phases. [Installed codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
+
+### **Video codec allowlist**
 
 | Codec         | Support |
 | ------------- | ------- |
@@ -557,7 +559,7 @@ Any unsupported security-critical option must be investigated. Do not silently i
 | MPEG-4 Part 2 | No      |
 | Other codecs  | No      |
 
-### **Initial audio codec allowlist**
+### **Audio codec allowlist**
 
 | Codec        | Support  |
 | ------------ | -------- |
