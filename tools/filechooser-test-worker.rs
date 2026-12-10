@@ -1,7 +1,8 @@
 //! Worker fixture for the installed descriptor forwarding test.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod confinement;
+mod mpv;
 
 use std::{
     fs::{File, OpenOptions},
@@ -15,6 +16,8 @@ fn main() -> io::Result<()> {
     let control = io::stdin();
     protocol::validate_control_socket(&control)?;
     confinement::restrict_file_writes()?;
+    drop(mpv::Mpv::new()?);
+    let _mpv = mpv::Mpv::new()?;
     protocol::send_control(&control, Message::Ready, None)?;
     let descriptor_path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
     match File::open(&descriptor_path) {
