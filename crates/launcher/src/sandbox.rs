@@ -34,7 +34,10 @@ impl fmt::Display for Error {
             Self::OutsideFlatpak => formatter.write_str("Run the launcher through Flatpak."),
             Self::InvalidSessionBus => formatter.write_str("The Unix session bus is unavailable."),
             Self::UnsupportedPortal(version) => {
-                write!(formatter, "Flatpak Spawn portal version {version} is too old.")
+                write!(
+                    formatter,
+                    "Flatpak Spawn portal version {version} is too old."
+                )
             }
             Self::Portal(error) => write!(formatter, "Flatpak Spawn portal error: {error}"),
         }
