@@ -323,7 +323,7 @@ async fn serve_requests(
             .timeout(
                 CONTROL_SEND_TIMEOUT,
                 control.write_with(|socket| {
-                    protocol::send_control(socket, reply, subtitle.as_ref().map(AsFd::as_fd))
+                    protocol::send_control(socket, reply.clone(), subtitle.as_ref().map(AsFd::as_fd))
                 }),
             )
             .await
