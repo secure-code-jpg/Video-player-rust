@@ -67,6 +67,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                 Ok(Box::new(PlayerWindow {
                     render: Some(render),
                     has_video,
+                    controls_hidden: false,
                     control: control.as_fd(),
                     responses,
                     selecting: false,
@@ -171,6 +172,7 @@ fn monitor(
 struct PlayerWindow<'a> {
     render: Option<WindowContext>,
     has_video: bool,
+    controls_hidden: bool,
     control: BorrowedFd<'a>,
     responses: Receiver<PlayerResponse>,
     selecting: bool,
@@ -234,9 +236,21 @@ impl PlayerWindow<'_> {
         }
         if context.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
             Self::fullscreen(context, false);
+            self.controls_hidden = false;
         }
         if !self.has_video {
             return;
+        }
+        // A held H key must not repeatedly toggle the controls.
+        if context.input_mut(|input| {
+            let pressed = input.events.iter().any(is_hide_controls_press);
+            if pressed {
+                let _ = input.consume_key(Modifiers::NONE, Key::H);
+            }
+            pressed
+        }) {
+            self.controls_hidden = !self.controls_hidden;
+            self.scrub = None;
         }
         for (key, action) in [
             (Key::Space, Action::TogglePause),
@@ -383,6 +397,11 @@ impl eframe::App for PlayerWindow<'_> {
         }
 
         self.keyboard(ui.ctx());
+        if self.has_video && self.controls_hidden {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            return;
+        }
+
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -439,6 +458,19 @@ impl eframe::App for PlayerWindow<'_> {
     }
 }
 
+fn is_hide_controls_press(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: Key::H,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } if *modifiers == Modifiers::NONE
+    )
+}
+
 fn format_time(seconds: f64) -> String {
     let seconds = seconds as u64;
     let hours = seconds / 3600;
@@ -448,5 +480,30 @@ fn format_time(seconds: f64) -> String {
         format!("{minutes}:{seconds:02}")
     } else {
         format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_controls_shortcut_accepts_only_initial_unmodified_h_press() {
+        for (key, pressed, repeat, modifiers, expected) in [
+            (Key::H, true, false, Modifiers::NONE, true),
+            (Key::H, true, true, Modifiers::NONE, false),
+            (Key::H, false, false, Modifiers::NONE, false),
+            (Key::H, true, false, Modifiers::CTRL, false),
+            (Key::F, true, false, Modifiers::NONE, false),
+        ] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat,
+                modifiers,
+            };
+            assert_eq!(is_hide_controls_press(&event), expected);
+        }
     }
 }
