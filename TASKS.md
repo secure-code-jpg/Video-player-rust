@@ -1,0 +1,888 @@
+# Implementation checklist
+
+Execute tasks in order. Verify each task before continuing.
+
+## **Phase 1 — Project initialisation**
+
+- [x] **T001.** Initialise an empty Git repository.
+
+- [x] **T002.** Create `README.md` describing the project's purpose.
+
+- [x] **T003.** Create `AGENTS.md` containing the mandatory AI coding rules.
+
+- [x] **T004.** Create `SECURITY.md` describing the security architecture.
+
+- [x] **T005.** Create `TASKS.md` containing this implementation checklist.
+
+- [ ] **T006.** Create `DEPENDENCIES.md` containing approved libraries, versions, features, licences and upstream URLs.
+
+- [ ] **T007.** Create `BENCHMARKS.md` for performance measurements.
+
+- [ ] **T008.** Create `THREAT_MODEL.md` identifying trusted and untrusted components.
+
+- [ ] **T009.** Select a project licence compatible with the chosen MPV and FFmpeg builds.
+
+- [ ] **T010.** Verify the latest stable Rust compiler.
+
+- [ ] **T011.** Pin the compiler in `rust-toolchain.toml`.
+
+- [ ] **T012.** Create a Cargo workspace using Rust edition 2024.
+
+- [ ] **T013.** Create separate launcher and player packages.
+
+- [ ] **T014.** Create a small shared IPC package containing no GUI or multimedia dependencies.
+
+- [ ] **T015.** Configure compilation warnings and Clippy.
+
+- [ ] **T016.** Create `.gitignore`, excluding build artifacts, temporary files and test media that should not enter source control.
+
+- [ ] **T017.** Compile both empty executables and run initial tests.
+
+**Phase completion requirement:** Two independent executables compile without warnings. No multimedia dependencies have been introduced.
+
+## **Phase 2 — Source code organisation**
+
+- [ ] **T018.** Establish the following initial directory structure:
+
+```
+project/
+├── Cargo.toml
+├── Cargo.lock
+├── rust-toolchain.toml
+├── AGENTS.md
+├── README.md
+├── SECURITY.md
+├── THREAT_MODEL.md
+├── DEPENDENCIES.md
+├── BENCHMARKS.md
+├── TASKS.md
+├── crates/
+│   ├── launcher/
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── main.rs
+│   │       ├── portal.rs
+│   │       ├── sandbox.rs
+│   │       └── files.rs
+│   ├── player/
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── main.rs
+│   │       ├── playback.rs
+│   │       ├── render.rs
+│   │       ├── ui.rs
+│   │       ├── input.rs
+│   │       └── mpv/
+│   │           ├── mod.rs
+│   │           └── ffi.rs
+│   └── protocol/
+│       ├── Cargo.toml
+│       └── src/
+│           └── lib.rs
+├── flatpak/
+├── tests/
+└── tools/
+```
+
+- [ ] **T019.** Add modules only when their functionality is implemented.
+
+- [ ] **T020.** Ensure that the protocol package uses only the standard library unless a justified system-call dependency becomes necessary.
+
+- [ ] **T021.** Ensure that the launcher does not depend on the player package.
+
+- [ ] **T022.** Ensure that the player does not depend on the launcher package.
+
+- [ ] **T023.** Define explicit ownership of files, descriptors, MPV handles and GPU resources.
+
+- [ ] **T024.** Define small typed error enums using standard Rust error handling.
+
+- [ ] **T025.** Keep application entry points small.
+
+- [ ] **T026.** Review the architecture for unnecessary layers and remove them.
+
+## **Phase 3 — Dependency configuration**
+
+- [ ] **T027.** Verify the latest stable egui and eframe releases.
+
+- [ ] **T028.** Add eframe with default features disabled.
+
+- [ ] **T029.** Enable only the required Wayland, Glow and font features.
+
+- [ ] **T030.** Use eframe's egui re-export where practical.
+
+- [ ] **T031.** Use eframe's Glow integration rather than creating a second OpenGL abstraction.
+
+- [ ] **T032.** Add `zbus` exclusively to the launcher.
+
+- [ ] **T033.** Select the smallest supported zbus feature configuration that provides the necessary D-Bus client functionality.
+
+- [ ] **T034.** Add the `url` library exclusively to the launcher.
+
+- [ ] **T035.** Disable unnecessary optional URL library features.
+
+- [ ] **T036.** Add `rustix` with only the required system-call features.
+
+- [ ] **T037.** Generate and commit `Cargo.lock`.
+
+- [ ] **T038.** Inspect dependency features:
+
+```
+cargo tree --workspace -e features
+```
+
+- [ ] **T039.** Inspect duplicate dependencies:
+
+```
+cargo tree --workspace --duplicates
+```
+
+- [ ] **T040.** Investigate every unexpected dependency.
+
+- [ ] **T041.** Verify that the application does not enable X11, WGPU, clipboard integration, browser link handling or persistence through the egui dependency graph.
+
+- [ ] **T042.** Audit all resolved dependencies for known vulnerabilities.
+
+- [ ] **T043.** Record the complete dependency inventory.
+
+**Phase completion requirement:** Every direct dependency has an explicit purpose. No prohibited application feature is enabled.
+
+## **Phase 4 — Minimal Flatpak packaging**
+
+- [ ] **T044.** Verify the latest maintained Freedesktop runtime branch.
+
+- [ ] **T045.** Select `org.freedesktop.Platform` rather than a full GNOME or KDE runtime.
+
+- [ ] **T046.** Select the matching `org.freedesktop.Sdk`.
+
+- [ ] **T047.** Select the matching Rust stable SDK extension.
+
+- [ ] **T048.** Verify the compiler version provided by that extension.
+
+- [ ] **T049.** Select a unique permanent application ID.
+
+- [ ] **T050.** Create the Flatpak manifest.
+
+- [ ] **T051.** Configure the launcher as the application's entry point.
+
+- [ ] **T052.** Package the player as a separate executable under `/app/bin/`.
+
+- [ ] **T053.** Configure only the proposed necessary runtime permissions:
+
+```
+finish-args:
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+```
+
+- [ ] **T054.** Do not grant network sharing.
+
+- [ ] **T055.** Do not grant home, host or Downloads filesystem access.
+
+- [ ] **T056.** Do not grant X11 or fallback-X11 access.
+
+- [ ] **T057.** Do not grant unrestricted session or system D-Bus access.
+
+- [ ] **T058.** Do not grant microphone or other additional device permissions explicitly.
+
+- [ ] **T059.** Create a minimal desktop entry without file associations or file-path arguments.
+
+- [ ] **T060.** Create minimal AppStream metadata.
+
+- [ ] **T061.** Build and install the initial Flatpak.
+
+- [ ] **T062.** Inspect effective installed permissions using Flatpak's permission inspection commands.
+
+- [ ] **T063.** Test the application under a native Wayland session.
+
+Flatpak supplies a sandbox by default, but some application-private directories remain accessible. The worker's more restrictive sandbox must be tested separately.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+## **Phase 5 — Process isolation and supervision**
+
+- [ ] **T064.** Inspect the exact installed Flatpak `Spawn` portal interface.
+
+- [ ] **T065.** Implement a minimal typed zbus proxy for the required methods.
+
+- [ ] **T066.** Query the supported portal version and capabilities.
+
+- [ ] **T067.** Implement restricted sandbox creation.
+
+- [ ] **T068.** Enable the sandbox and network-isolation spawn flags.
+
+- [ ] **T069.** Enable only the necessary sandbox resource-sharing flags for display, sound and GPU.
+
+- [ ] **T070.** Do not enable the sandbox flag granting session-bus access.
+
+- [ ] **T071.** Use a fixed executable path.
+
+- [ ] **T072.** Construct a minimal environment without forwarding arbitrary user environment variables.
+
+- [ ] **T073.** Prevent inheritance of unnecessary file descriptors.
+
+- [ ] **T074.** Implement explicit file descriptor forwarding.
+
+- [ ] **T075.** Implement player startup supervision.
+
+- [ ] **T076.** Implement player exit detection.
+
+- [ ] **T077.** Implement clean worker termination.
+
+- [ ] **T078.** Implement bounded termination time followed by forced termination when necessary.
+
+- [ ] **T079.** Ensure the worker terminates if the launcher disappears.
+
+- [ ] **T080.** Test failure when the sandbox portal is unavailable.
+
+- [ ] **T081.** Verify that sandbox creation failure never results in unsandboxed playback.
+
+### **Expected security properties**
+
+| Resource                   | Launcher                            | Player |
+| -------------------------- | ----------------------------------- | ------ |
+| FileChooser portal         | Yes                                 | No     |
+| Flatpak Spawn portal       | Yes                                 | No     |
+| General session D-Bus      | No                                  | No     |
+| Selected media descriptors | Yes                                 | Yes    |
+| Unselected personal files  | No                                  | No     |
+| Network                    | No                                  | No     |
+| Wayland                    | Available if needed                 | Yes    |
+| GPU                        | Available through outer permissions | Yes    |
+| Audio                      | Available through outer permissions | Yes    |
+
+The launcher must not initialise graphics or audio merely because its outer Flatpak permissions allow access.
+
+**Security gate:** Use a dedicated test worker to attempt prohibited operations. Do not introduce libmpv until the isolation tests pass.
+
+## **Phase 6 — Minimal IPC protocol**
+
+- [ ] **T082.** Create a private Unix-domain socket pair between launcher and player.
+
+- [ ] **T083.** Use inherited connected descriptors instead of a public filesystem socket.
+
+- [ ] **T084.** Define a small protocol version.
+
+- [ ] **T085.** Define fixed message types.
+
+- [ ] **T086.** Implement bounded message encoding.
+
+- [ ] **T087.** Implement bounded message decoding.
+
+- [ ] **T088.** Implement descriptor passing using `SCM_RIGHTS` where needed.
+
+- [ ] **T089.** Validate the number, type and access mode of received descriptors.
+
+- [ ] **T090.** Reject unexpected messages and descriptors.
+
+- [ ] **T091.** Implement backpressure, timeouts and disconnect handling.
+
+- [ ] **T092.** Test malformed messages, truncated messages, unknown message types and repeated file-selection requests.
+
+### **Proposed protocol**
+
+| Message               | Direction         | Purpose                    |
+| --------------------- | ----------------- | -------------------------- |
+| `Ready`               | Player → Launcher | Worker initialised         |
+| `RequestOpenVideo`    | Player → Launcher | Request video chooser      |
+| `RequestOpenSubtitle` | Player → Launcher | Request subtitle chooser   |
+| `SelectionCancelled`  | Launcher → Player | User cancelled selection   |
+| `SubtitleDescriptor`  | Launcher → Player | Transfer selected subtitle |
+| `SelectionFailed`     | Launcher → Player | Fixed error code           |
+| `Shutdown`            | Launcher → Player | Request termination        |
+| `Closing`             | Player → Launcher | Application closing        |
+
+Do not permit the player to send arbitrary paths, commands, URLs, D-Bus methods, executable names or MPV property names to the launcher.
+
+Use a maximum application IPC message size of 256 bytes initially. Media content must never pass through the control-message channel.
+
+## **Phase 7 — Secure file selection and URL handling**
+
+- [ ] **T093.** Implement a minimal proxy for `org.freedesktop.portal.FileChooser`.
+
+- [ ] **T094.** Implement the portal `OpenFile` method.
+
+- [ ] **T095.** Implement race-safe subscription to `Request::Response` before sending the request.
+
+- [ ] **T096.** Configure single-file selection.
+
+- [ ] **T097.** Disable directory selection.
+
+- [ ] **T098.** Explicitly request non-writable access.
+
+- [ ] **T099.** Configure MP4 and MKV file filters.
+
+- [ ] **T100.** Configure separate SRT, ASS and SSA subtitle filters.
+
+- [ ] **T101.** Prevent simultaneous or repeated chooser requests.
+
+- [ ] **T102.** Handle user cancellation without interrupting current playback.
+
+- [ ] **T103.** Handle portal errors using fixed, understandable messages.
+
+- [ ] **T104.** Implement URI parsing with `url::Url`.
+
+- [ ] **T105.** Accept only the `file` scheme.
+
+- [ ] **T106.** Reject remote hosts, credentials, query parameters, fragments and invalid URI forms.
+
+- [ ] **T107.** Reject relative paths and invalid decoded path values.
+
+- [ ] **T108.** Use the library's file-path conversion functionality instead of manual percent decoding.
+
+- [ ] **T109.** Open the selected path with read-only, close-on-exec semantics. Reject non-regular files and avoid blocking on special files.
+
+- [ ] **T110.** Validate the opened descriptor rather than relying on a separate pre-open metadata check.
+
+- [ ] **T111.** Transfer the descriptor to the worker without exposing the original path.
+
+- [ ] **T112.** Verify that the worker cannot reopen the media with write access through `/proc/self/fd` or another available mechanism. Add and test filesystem write confinement if necessary; a read-only descriptor alone is not sufficient proof of write isolation.
+
+- [ ] **T113.** Test filenames containing spaces, Unicode, percent encoding, unusual characters, long names and encoded separators.
+
+- [ ] **T114.** Test document-portal paths, symbolic links, FIFOs, directories and inaccessible files.
+
+### **URL policy**
+
+| URI                                           | Result                                |
+| --------------------------------------------- | ------------------------------------- |
+| `file:///run/user/1000/doc/example/video.mp4` | Accept if authorised and valid        |
+| `file:///home/user/video.mkv`                 | Accept only if sandbox permits access |
+| `https://example.com/video.mp4`               | Reject                                |
+| `http://example.com/video.mp4`                | Reject                                |
+| `ftp://example.com/video.mp4`                 | Reject                                |
+| `smb://server/video.mp4`                      | Reject                                |
+| `file://remote-server/video.mp4`              | Reject                                |
+| `data:`                                       | Reject                                |
+| `javascript:`                                 | Reject                                |
+
+The `url` crate is for URI parsing only. It does not need networking capabilities.
+
+The FileChooser portal returns file URIs through its response mechanism, which makes this design suitable without `ashpd`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://flatpak.github.io\&sz=32)
+
+XDG Desktop Portal+2
+
+
+
+## **Phase 8 — Native MPV and FFmpeg build**
+
+- [ ] **T115.** Verify the latest stable MPV and FFmpeg releases.
+
+- [ ] **T116.** Inspect which native dependencies are already provided by the selected runtime.
+
+- [ ] **T117.** Verify ABI compatibility between all native libraries.
+
+- [ ] **T118.** Select the newest security-maintained compatible native components.
+
+- [ ] **T119.** Pin external source archives with versions and cryptographic checksums.
+
+- [ ] **T120.** Build libmpv without its standalone command-line player.
+
+- [ ] **T121.** Enable OpenGL, EGL, Wayland, VA-API and PulseAudio support.
+
+- [ ] **T122.** Disable optional scripting engines and external plugin loading.
+
+- [ ] **T123.** Disable unused disc, archive, capture, encoding and network functionality wherever upstream supports doing so.
+
+- [ ] **T124.** Disable unused graphics and audio backends where possible.
+
+- [ ] **T125.** Inspect MPV's resolved Meson configuration.
+
+- [ ] **T126.** Inspect the resulting shared library dependencies.
+
+- [ ] **T127.** Verify that the native libraries are built with appropriate compiler hardening.
+
+- [ ] **T128.** Record the actual enabled and disabled components in `DEPENDENCIES.md`.
+
+### **Native functionality policy**
+
+| Component                 | Status                 |
+| ------------------------- | ---------------------- |
+| libmpv                    | Enable                 |
+| Standalone MPV executable | Disable                |
+| OpenGL                    | Enable                 |
+| EGL                       | Enable                 |
+| Wayland                   | Enable                 |
+| VA-API                    | Enable                 |
+| PulseAudio                | Enable                 |
+| Lua                       | Disable                |
+| JavaScript                | Disable                |
+| C plugins                 | Disable                |
+| DVD                       | Disable                |
+| Blu-ray                   | Disable                |
+| Archive support           | Disable                |
+| Video capture             | Disable where possible |
+| Network protocols         | Disable where possible |
+| ALSA output               | Disable if unnecessary |
+| SDL output                | Disable                |
+| JACK                      | Disable                |
+| CUDA                      | Disable                |
+| VDPAU                     | Disable                |
+| X11                       | Disable                |
+| GLX                       | Disable                |
+
+MPV exposes build-time switches for many of these components. The AI must inspect the selected release's actual Meson options instead of assuming every proposed exclusion is supported.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+## **Phase 9 — Minimal libmpv Rust integration**
+
+- [ ] **T129.** Inspect the exact installed libmpv C headers.
+
+- [ ] **T130.** Create minimal FFI declarations for only the required functions, constants and structures.
+
+- [ ] **T131.** Verify structure layout, alignment, argument types and calling conventions.
+
+- [ ] **T132.** Implement MPV handle ownership using RAII.
+
+- [ ] **T133.** Check the MPV client API version.
+
+- [ ] **T134.** Implement safe MPV initialisation.
+
+- [ ] **T135.** Implement typed property access and fixed command wrappers.
+
+- [ ] **T136.** Implement MPV event handling without busy polling.
+
+- [ ] **T137.** Implement callback registration with correct lifetime management.
+
+- [ ] **T138.** Prevent Rust panics from crossing the C ABI boundary.
+
+- [ ] **T139.** Handle MPV error codes without exposing arbitrary native error text to the trusted launcher.
+
+- [ ] **T140.** Implement media loading through an application-generated descriptor URI such as `fdclose://10`. Define descriptor ownership transfer precisely and ensure each transferred descriptor is consumed only once.
+
+- [ ] **T141.** Test seeking on descriptor-backed media and verify large-file support.
+
+- [ ] **T142.** Implement orderly MPV shutdown.
+
+- [ ] **T143.** Test repeated initialisation, playback failure and destruction.
+
+MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfers responsibility for closing the descriptor, which must be handled carefully to avoid double-close or descriptor reuse vulnerabilities.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://mpv.io\&sz=32)
+
+mpv+1
+
+
+
+### **MPV security configuration**
+
+Apply and verify the following options against the pinned release:
+
+```
+config=no
+load-scripts=no
+autoload-files=no
+access-references=no
+embeddedfonts=no
+audio-pitch-correction=yes
+input-default-bindings=no
+input-vo-keyboard=no
+osc=no
+ytdl=no
+save-position-on-quit=no
+cache-on-disk=no
+```
+
+Do not load:
+
+- User MPV configuration.
+- System MPV configuration.
+- User shaders.
+- Scripts or plugins.
+- Automatically discovered subtitles.
+- External audio files.
+- Playlists.
+- External media references.
+- Remote resources.
+- Embedded fonts.
+
+Any unsupported security-critical option must be investigated. Do not silently ignore an error returned while applying security settings.
+
+## **Phase 10 — Container and codec restrictions**
+
+- [ ] **T144.** Establish the final container and codec allowlist.
+
+- [ ] **T145.** Validate the actual container format inside the restricted worker rather than trusting filename extensions.
+
+- [ ] **T146.** Restrict MPV's available demuxers where supported, accounting for its built-in Matroska demuxer.
+
+- [ ] **T147.** Investigate a reduced FFmpeg build supporting only the required media components.
+
+- [ ] **T148.** Enable the required video decoders, audio decoders, parsers, hardware acceleration components and filters.
+
+- [ ] **T149.** Disable unnecessary FFmpeg demuxers, protocols and decoders where compatible.
+
+- [ ] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface.
+
+- [ ] **T151.** Test the complete allowed format matrix.
+
+### **Initial video codec allowlist**
+
+| Codec         | Support |
+| ------------- | ------- |
+| H.264         | No     |
+| H.265 / HEVC  | Yes     |
+| VP9           | No   |
+| AV1           | Yes     |
+| MPEG-2        | No      |
+| MPEG-4 Part 2 | No      |
+| Other codecs  | No      |
+
+### **Initial audio codec allowlist**
+
+| Codec        | Support  |
+| ------------ | -------- |
+| AAC          | Yes      |
+| MP3          | Yes      |
+| Opus         | Yes      |
+| FLAC         | Yes      |
+| AC3          | Yes|
+| E-AC3        | No |
+| DTS          | No |
+| Other codecs | No       |
+
+FFmpeg provides configuration switches for selectively enabling and disabling components. A reduced build must nevertheless preserve all internal dependencies required by playback and audio pitch correction.&#x20;
+
+
+
+MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime formats, while MKV shares infrastructure with WebM. Do not claim strict container isolation until actual format rejection tests demonstrate it.
+
+## **Phase 11 — Intel hardware acceleration**
+
+- [ ] **T152.** Verify that the appropriate Intel VA-API runtime driver is available.
+
+- [ ] **T153.** Verify access to the necessary DRM render device.
+
+- [ ] **T154.** Initialise the Wayland-compatible EGL/OpenGL rendering environment.
+
+- [ ] **T155.** Configure MPV to attempt direct VA-API hardware decoding.
+
+- [ ] **T156.** Verify hardware decoding using MPV properties and host-side Intel GPU monitoring.
+
+- [ ] **T157.** Verify direct GPU interoperability before claiming zero-copy playback.
+
+- [ ] **T158.** Implement software decoding fallback with a small user-visible status when hardware decoding is unavailable.
+
+- [ ] **T159.** Benchmark H.264, HEVC, VP9 and AV1 on supported Intel hardware.
+
+Flatpak provides an Intel VA-API runtime extension, and MPV's OpenGL rendering interface supports hardware-decoding integration with EGL. Actual compatibility depends on the hardware, driver and rendering context.&#x20;
+
+
+Flatpak documentation+1
+
+
+
+### **Proposed playback configuration**
+
+```
+hwdec=vaapi
+ao=pulse
+interpolation=no
+deband=no
+```
+
+Do not initially force experimental GPU features or disable standards-compliant decoding checks.
+
+Prefer this rendering path:
+
+\#chatgpt-mermaid-\_r_23j\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_23j\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23j\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23j\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_23j\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_23j\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_23j\_ p{margin:0;}#chatgpt-mermaid-\_r_23j\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_23j\_ .label text,#chatgpt-mermaid-\_r_23j\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .node rect,#chatgpt-mermaid-\_r_23j\_ .node circle,#chatgpt-mermaid-\_r_23j\_ .node ellipse,#chatgpt-mermaid-\_r_23j\_ .node polygon,#chatgpt-mermaid-\_r_23j\_ .node path{fill:rgb(19, 33, 54);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .rough-node .label text,#chatgpt-mermaid-\_r_23j\_ .node .label text,#chatgpt-mermaid-\_r_23j\_ .image-shape .label,#chatgpt-mermaid-\_r_23j\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_23j\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .rough-node .label,#chatgpt-mermaid-\_r_23j\_ .node .label,#chatgpt-mermaid-\_r_23j\_ .image-shape .label,#chatgpt-mermaid-\_r_23j\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_23j\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_23j\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel p{background-color:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .edgeLabel rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .labelBkg{background-color:rgba(14, 14, 14, 0.5);}#chatgpt-mermaid-\_r_23j\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_23j\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_23j\_ .icon-shape,#chatgpt-mermaid-\_r_23j\_ .image-shape{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_23j\_ .icon-shape p,#chatgpt-mermaid-\_r_23j\_ .image-shape p{background-color:rgb(14, 14, 14);padding:2px;}#chatgpt-mermaid-\_r_23j\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_23j\_ .image-shape .label rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_23j\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_23j\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23j\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23j\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_23j\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .node rect,#chatgpt-mermaid-\_r_23j\_ .node circle,#chatgpt-mermaid-\_r_23j\_ .node ellipse,#chatgpt-mermaid-\_r_23j\_ .node polygon,#chatgpt-mermaid-\_r_23j\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_23j\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_23j\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_23j\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Compressed videoFFmpeg / libmpvIntel VA-APIGPU video surfacesOpenGL renderingegui controlsWayland compositor
+
+Avoid this path:
+
+```
+GPU decoded frame
+    → CPU memory
+    → CPU colour conversion
+    → GPU texture upload
+    → Display
+```
+
+GPU-to-CPU frame downloads can significantly increase memory bandwidth and CPU consumption.
+
+## **Phase 12 — egui and GPU rendering**
+
+- [ ] **T160.** Create the initial eframe window with the Glow renderer.
+
+- [ ] **T161.** Verify native Wayland operation without XWayland.
+
+- [ ] **T162.** Create the MPV OpenGL rendering context using the current graphics context and required native display handles.
+
+- [ ] **T163.** Integrate MPV rendering through an egui Glow paint callback or equivalent minimal supported integration.
+
+- [ ] **T164.** Render video directly into an appropriate framebuffer.
+
+- [ ] **T165.** Preserve the OpenGL state required by both MPV and egui.
+
+- [ ] **T166.** Use at most one necessary intermediate video render texture initially.
+
+- [ ] **T167.** Allocate render targets only when their required size changes.
+
+- [ ] **T168.** Handle resize, minimisation, HiDPI and fullscreen correctly.
+
+- [ ] **T169.** Connect MPV frame-update notifications to event-driven repaint requests.
+
+- [ ] **T170.** Ensure paused and idle playback does not continuously redraw.
+
+- [ ] **T171.** Verify rendering, callback threading and shutdown against the MPV render API requirements.
+
+### **Rendering restrictions**
+
+- No CPU-based video rendering by default.
+- No per-frame texture creation.
+- No per-frame image cloning.
+- No video-frame conversion into egui `ColorImage`.
+- No unnecessary framebuffer copies.
+- No duplicate graphics contexts unless required.
+- No custom video shaders initially.
+- No decorative animated effects.
+- No unnecessary continuous repaint loop.
+
+MPV's rendering API imposes threading and graphics-context requirements. Follow them strictly rather than calling its render functions from arbitrary threads.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+# **6. User interface specification**
+
+I inspected the [first Cine screenshot](https://raw.githubusercontent.com/diegopvlk/Cine/main/screenshots/video.png?utm_source=chatgpt.com). Its main characteristics are edge-to-edge video, an unobtrusive top bar, a top-left Open button and controls overlaid at the bottom.
+
+Use that layout as inspiration, not Cine's GTK implementation or complete feature set.
+
+## **6.1. Target layout**
+
+```
+┌──────────────────────────────────────────────────┐
+│ Open ▾                 Player                ×   │
+│                                                  │
+│                                                  │
+│                                                  │
+│                                                  │
+│                    VIDEO                         │
+│                                                  │
+│                                                  │
+│                                                  │
+│                                                  │
+│  ◀◀  ▶  ▶▶  Volume  CC       100%          ⛶    │
+│  ━━━━━━━━━━━━━━●──────────────────  15:20/45:00 │
+└──────────────────────────────────────────────────┘
+```
+
+## **6.2. Interface principles**
+
+| Element        | Design                               |
+| -------------- | ------------------------------------ |
+| Background     | Black or near-black                  |
+| Open button    | Top-left corner                      |
+| Window title   | Centred, generic application name    |
+| Video          | Maximum available window area        |
+| Controls       | Bottom overlay                       |
+| Timeline       | Thin, simple progress slider         |
+| Icons          | Simple monochrome geometry           |
+| Text           | Small, readable                      |
+| Animations     | None by default                      |
+| Blur           | None                                 |
+| Shadows        | None unless necessary for legibility |
+| Video previews | None                                 |
+| Sidebars       | None                                 |
+| Playlists      | None                                 |
+| Settings pages | None initially                       |
+
+Do not implement thumbnail seeking previews like Cine's screenshot. Those introduce additional decoding, rendering and memory usage.
+
+## **Phase 13 — User interface implementation**
+
+- [ ] **T172.** Implement a black empty-player background.
+
+- [ ] **T173.** Implement the top-left Open button.
+
+- [ ] **T174.** Connect the button to the trusted launcher's file-selection request.
+
+- [ ] **T175.** Implement the top title bar with supported Wayland window controls.
+
+- [ ] **T176.** Implement a compact bottom control overlay.
+
+- [ ] **T177.** Implement the play and pause button.
+
+- [ ] **T178.** Implement backward and forward seek buttons.
+
+- [ ] **T179.** Implement the volume and mute controls.
+
+- [ ] **T180.** Implement a subtitle menu.
+
+- [ ] **T181.** Implement the playback speed indicator.
+
+- [ ] **T182.** Implement the fullscreen control.
+
+- [ ] **T183.** Implement the playback timeline.
+
+- [ ] **T184.** Implement elapsed and total playback time.
+
+- [ ] **T185.** Automatically hide unnecessary overlays during playback after an initial three-second inactivity timeout. Wake only for relevant input, frame updates or a scheduled timeout.
+
+- [ ] **T186.** Ensure controls remain usable at small window sizes and with different display scaling factors.
+
+## **Phase 14 — Playback controls**
+
+- [ ] **T187.** Implement a typed playback-state model covering empty, loading, playing, paused, ended and error states.
+
+- [ ] **T188.** Implement all playback commands through explicit Rust functions.
+
+- [ ] **T189.** Implement keyboard shortcuts.
+
+- [ ] **T190.** Implement integer-based playback speed control.
+
+- [ ] **T191.** Implement seek-request coalescing to avoid sending excessive commands while dragging the timeline.
+
+- [ ] **T192.** Implement end-of-file handling and reset the player to an appropriate idle state.
+
+### **Keyboard shortcuts**
+
+| Key         | Action                                          |
+| ----------- | ----------------------------------------------- |
+| `Ctrl + O`  | Open video                                      |
+| `Space`     | Play / pause                                    |
+| `Left`      | Seek backward 5 seconds                         |
+| `Right`     | Seek forward 5 seconds                          |
+| `Up`        | Increase volume                                 |
+| `Down`      | Decrease volume                                 |
+| `M`         | Mute                                            |
+| `[`         | Decrease playback speed by 10 percentage points |
+| `]`         | Increase playback speed by 10 percentage points |
+| `Backspace` | Reset speed to 100%                             |
+| `F`         | Fullscreen                                      |
+| `Esc`       | Exit fullscreen or dismiss overlay              |
+| `Ctrl + Q`  | Close application                               |
+
+### **Exact playback speed behaviour**
+
+Store playback speed as an integer percentage.
+
+```
+const MIN_SPEED: u16 = 10;
+const MAX_SPEED: u16 = 300;
+const DEFAULT_SPEED: u16 = 100;
+const SPEED_STEP: u16 = 10;
+```
+
+When increasing speed:
+
+```
+speed = speed.saturating_add(SPEED_STEP).min(MAX_SPEED);
+```
+
+When decreasing speed:
+
+```
+speed = speed.saturating_sub(SPEED_STEP).max(MIN_SPEED);
+```
+
+Convert to floating point only when sending the value to MPV:
+
+```
+let mpv_speed = f64::from(speed) / 100.0;
+```
+
+Expected sequence:
+
+```
+100% → 110% → 120% → 130% → 140%
+140% → 130% → 120% → 110% → 100%
+```
+
+Never repeatedly multiply the current speed by `1.1` or `0.9`.
+
+Enable audio pitch correction by default.
+
+## **Phase 15 — Subtitle implementation**
+
+- [ ] **T193.** Implement selection of supported embedded subtitle tracks.
+
+- [ ] **T194.** Display generic track identifiers and bounded language labels without unnecessary metadata.
+
+- [ ] **T195.** Implement external subtitle selection through the trusted launcher.
+
+- [ ] **T196.** Transfer external subtitles as read-only descriptors.
+
+- [ ] **T197.** Configure MPV and libass to render subtitles using trusted fonts.
+
+- [ ] **T198.** Implement subtitle disabling and switching without reloading the video.
+
+- [ ] **T199.** Test subtitles during seeking, pausing, fullscreen and playback-speed changes.
+
+### **Subtitle policy**
+
+| Format           | External     | Embedded |
+| ---------------- | ------------ | -------- |
+| SRT              | Yes          | Yes      |
+| ASS              | Yes          | Yes      |
+| SSA              | Yes          | Yes      |
+| PGS              | No initially | Optional |
+| VobSub           | No initially | Optional |
+| Remote subtitles | No           | No       |
+| Embedded fonts   | No           | No       |
+
+Use a proposed external subtitle file size limit of 16 MiB. Validate that legitimate subtitle files remain supported.
+
+Do not attempt to sanitise subtitle formats with custom parsers. Treat all subtitle content as untrusted and parse it only inside the restricted player.
+
+## **Phase 16 — Performance optimisation**
+
+- [ ] **T200.** Establish a reproducible baseline before changing performance settings.
+
+- [ ] **T201.** Measure process startup time, first-frame latency, RAM, CPU usage, GPU activity, thread count and dropped frames.
+
+- [ ] **T202.** Tune MPV buffering using measured playback workloads.
+
+- [ ] **T203.** Remove unnecessary application threads, timers, allocations, repeated property queries and repaint requests.
+
+- [ ] **T204.** Benchmark release compiler optimisation settings and retain the best measured configuration.
+
+- [ ] **T205.** Test resource cleanup by repeatedly opening and closing videos and monitoring descriptors, processes, CPU memory and GPU memory.
+
+## **Phase 17 — Security verification**
+
+- [ ] **T206.** Test both processes for unauthorised filesystem access, network access, D-Bus access and inherited descriptor leakage.
+
+- [ ] **T207.** Test malformed media, malformed subtitles, invalid URIs, hostile IPC messages and unsupported containers.
+
+- [ ] **T208.** Test malicious external references, embedded fonts, attachments, playlists, scripts and attempts to modify source files.
+
+- [ ] **T209.** Test denial-of-service conditions, excessive dimensions, large track counts, memory pressure, worker crashes and stalled playback. Evaluate enforceable worker resource limits without breaking hardware decoding.
+
+- [ ] **T210.** Audit every unsafe Rust block, FFI declaration, callback and descriptor ownership transition.
+
+- [ ] **T211.** Audit Rust and native dependencies, resolved build features, licences, vulnerabilities and source integrity.
+
+- [ ] **T212.** Repeat the security tests against the actual installed release Flatpak, not only development executables.
+
+- [ ] **T213.** Document all residual risks and security limitations. Block release if a mandatory isolation property remains unverified.
+
+## **Phase 18 — Final release**
+
+- [ ] **T214.** Remove test executables, diagnostic utilities, development-only files and unnecessary build artifacts from the release package.
+
+- [ ] **T215.** Build the optimised release entirely through the approved Flatpak build environment.
+
+- [ ] **T216.** Inspect the final package's binaries, shared libraries, permissions, metadata and dependency inventory.
+
+- [ ] **T217.** Run the complete test suite and performance regression suite.
+
+- [ ] **T218.** Produce a software bill of materials, release notes and reproducible build instructions.
+
+- [ ] **T219.** Install the release on a clean supported Linux environment and test real Intel hardware.
+
+- [ ] **T220.** Release only after all mandatory functionality, security and performance gates have passed.
