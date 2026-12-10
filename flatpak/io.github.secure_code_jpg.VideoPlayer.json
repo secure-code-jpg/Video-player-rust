@@ -186,7 +186,7 @@
                 "toolchain/cargo/install.sh --prefix=\"$PWD/.rust\" --disable-ldconfig",
                 "toolchain/rust-std/install.sh --prefix=\"$PWD/.rust\" --disable-ldconfig",
                 "test \"$(.rust/bin/rustc --version | cut -d ' ' -f 2)\" = '1.100.1'",
-                "PATH=\"$PWD/.rust/bin:$PATH\" cargo build --workspace --release --locked --offline",
+                "PATH=\"$PWD/.rust/bin:$PATH\" cargo build --workspace --features player/native-mpv --release --locked --offline",
                 "install -Dm0755 target/release/launcher \"$FLATPAK_DEST/bin/launcher\"",
                 "install -Dm0755 target/release/player \"$FLATPAK_DEST/bin/player\"",
                 "install -Dm0644 \"$FLATPAK_ID.desktop\" \"$FLATPAK_DEST/share/applications/$FLATPAK_ID.desktop\"",
