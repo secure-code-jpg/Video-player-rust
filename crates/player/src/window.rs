@@ -13,7 +13,11 @@ use std::{
     thread,
 };
 
-use eframe::{egui, egui_glow::CallbackFn};
+use eframe::{
+    egui,
+    egui::{Key, Modifiers},
+    egui_glow::CallbackFn,
+};
 use protocol::{Incoming, Message, SelectionError, Sender};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::{
@@ -22,7 +26,7 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{self, Event, WindowContext};
+use crate::mpv::{self, Action, Event, WindowContext};
 
 pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
     thread::scope(|scope| {
@@ -70,6 +74,8 @@ pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
                     responses,
                     selecting: false,
                     status: None,
+                    software_decoding: false,
+                    speed: 100,
                     playback_error: playback_error_ref,
                     paint_error: Arc::new(OnceLock::new()),
                 }))
@@ -155,11 +161,87 @@ struct PlayerWindow<'a> {
     responses: Receiver<Option<SelectionError>>,
     selecting: bool,
     status: Option<String>,
+    software_decoding: bool,
+    speed: u16,
     playback_error: &'a RefCell<Option<io::Error>>,
     paint_error: Arc<OnceLock<io::Error>>,
 }
 
 impl PlayerWindow<'_> {
+    fn open(&mut self, context: &egui::Context) {
+        if self.selecting {
+            return;
+        }
+        match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
+            Ok(()) => {
+                self.selecting = true;
+                self.status = None;
+            }
+            Err(error) => self.fail(context, error),
+        }
+    }
+
+    fn playback_action(&mut self, action: Action) {
+        let speed = match action {
+            Action::Speed(percent) => Some(percent),
+            _ => None,
+        };
+        if let Some(render) = &mut self.render {
+            match render.act(action) {
+                Ok(()) => {
+                    if let Some(speed) = speed {
+                        self.speed = speed;
+                    }
+                }
+                Err(error) => self.status = Some(error.to_string()),
+            }
+        }
+    }
+
+    fn fullscreen(context: &egui::Context, toggle: bool) {
+        let fullscreen = context.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        context.send_viewport_cmd(egui::ViewportCommand::Fullscreen(toggle && !fullscreen));
+    }
+
+    fn keyboard(&mut self, context: &egui::Context) {
+        if context.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::O)) {
+            self.open(context);
+        }
+        if context.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Q)) {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if context.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F)) {
+            Self::fullscreen(context, true);
+        }
+        if context.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            Self::fullscreen(context, false);
+        }
+        if !self.has_video {
+            return;
+        }
+        for (key, action) in [
+            (Key::Space, Action::TogglePause),
+            (Key::ArrowLeft, Action::SeekBack),
+            (Key::ArrowRight, Action::SeekForward),
+            (Key::ArrowDown, Action::VolumeDown),
+            (Key::ArrowUp, Action::VolumeUp),
+            (Key::M, Action::ToggleMute),
+        ] {
+            if context.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                self.playback_action(action);
+            }
+        }
+        for (key, speed) in [
+            (Key::OpenBracket, self.speed.saturating_sub(10).max(10)),
+            (Key::CloseBracket, self.speed.saturating_add(10).min(300)),
+            (Key::Backspace, 100),
+        ] {
+            if context.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                self.playback_action(Action::Speed(speed));
+            }
+        }
+    }
+
     fn fail(&self, context: &egui::Context, error: io::Error) {
         self.playback_error.replace(Some(error));
         context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -181,6 +263,10 @@ impl eframe::App for PlayerWindow<'_> {
                 match render.next_event() {
                     Ok(Event::Empty) => break,
                     Ok(Event::Other) => {}
+                    Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
+                    Ok(Event::CommandFailed(code)) => {
+                        self.status = Some(format!("Playback command failed ({code})."));
+                    }
                     Ok(Event::Shutdown | Event::EndOfFile) => {
                         context.send_viewport_cmd(egui::ViewportCommand::Close);
                         break;
@@ -224,6 +310,7 @@ impl eframe::App for PlayerWindow<'_> {
             });
         }
 
+        self.keyboard(ui.ctx());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
@@ -231,18 +318,40 @@ impl eframe::App for PlayerWindow<'_> {
                 .add_enabled(!self.selecting, egui::Button::new("Open"))
                 .clicked()
             {
-                match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
-                    Ok(()) => {
-                        self.selecting = true;
-                        self.status = None;
-                    }
-                    Err(error) => self.fail(ui.ctx(), error),
-                }
+                self.open(ui.ctx());
             }
             if let Some(status) = &self.status {
                 ui.label(status);
             }
         });
+        if self.has_video {
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, action) in [
+                            ("−5 s", Action::SeekBack),
+                            ("Play / pause", Action::TogglePause),
+                            ("+5 s", Action::SeekForward),
+                            ("Volume −", Action::VolumeDown),
+                            ("Volume +", Action::VolumeUp),
+                            ("Mute", Action::ToggleMute),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.playback_action(action);
+                            }
+                        }
+                        if ui.button("Fullscreen").clicked() {
+                            Self::fullscreen(ui.ctx(), true);
+                        }
+                        ui.label(format!("{}%", self.speed));
+                        if self.software_decoding {
+                            ui.label("Software decoding");
+                        }
+                    });
+                });
+            });
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
