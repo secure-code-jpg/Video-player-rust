@@ -115,7 +115,7 @@ jobs:
                   test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
                   flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
                   timeout 20s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -c 'printf "%s\n" "selected descriptor" > /tmp/video-player-private-sentinel; exec /app/bin/launcher'
-                  if timeout 20s flatpak run --user --env=DBUS_SESSION_BUS_ADDRESS=unix:path=/missing-portal-bus "$app_id" > "$RUNNER_TEMP/no-portal.log" 2>&1; then
+                  if timeout 20s flatpak run --user --command=sh "$app_id" -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/missing-portal-bus exec /app/bin/launcher' > "$RUNNER_TEMP/no-portal.log" 2>&1; then
                       echo "Launcher unexpectedly succeeded without the portal"
                       exit 1
                   else
