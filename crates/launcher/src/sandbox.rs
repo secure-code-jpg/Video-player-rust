@@ -74,10 +74,17 @@ impl fmt::Display for Error {
             }
             Self::Portal(error) => write!(formatter, "Flatpak Spawn portal error: {error}"),
             Self::Runtime(error) => write!(formatter, "Launcher runtime error: {error}"),
-            Self::StartupTimedOut => formatter.write_str("The sandboxed player did not start in time."),
-            Self::PortalDisconnected => formatter.write_str("The Flatpak Spawn portal disconnected."),
+            Self::StartupTimedOut => {
+                formatter.write_str("The sandboxed player did not start in time.")
+            }
+            Self::PortalDisconnected => {
+                formatter.write_str("The Flatpak Spawn portal disconnected.")
+            }
             Self::PlayerExited(status) => {
-                write!(formatter, "The sandboxed player failed with wait status {status}.")
+                write!(
+                    formatter,
+                    "The sandboxed player failed with wait status {status}."
+                )
             }
         }
     }
@@ -137,10 +144,7 @@ pub(crate) async fn run() -> Result<(), Error> {
     }
 }
 
-async fn spawn_player(
-    portal: &FlatpakProxy<'_>,
-    fds: &HashMap<u32, Fd<'_>>,
-) -> zbus::Result<u32> {
+async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> zbus::Result<u32> {
     let argv = [c"/app/bin/player".to_bytes_with_nul()];
     let options = HashMap::from([(
         "sandbox-flags",
@@ -208,8 +212,14 @@ async fn stop_player(
     runtime: &SharedRuntime,
 ) {
     let _ = portal.spawn_signal(pid, SIGTERM, true).await;
-    if runtime.timeout(TERMINATION_GRACE, wait_for_exit(signals, pid)).await.is_err() {
+    if runtime
+        .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+        .await
+        .is_err()
+    {
         let _ = portal.spawn_signal(pid, SIGKILL, true).await;
-        let _ = runtime.timeout(TERMINATION_GRACE, wait_for_exit(signals, pid)).await;
+        let _ = runtime
+            .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+            .await;
     }
 }
