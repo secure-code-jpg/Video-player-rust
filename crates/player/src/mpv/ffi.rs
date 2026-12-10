@@ -3,12 +3,18 @@
 #![allow(unsafe_code)]
 
 use std::{
-    ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void},
+    fs::File,
     io,
     mem::ManuallyDrop,
-    os::fd::OwnedFd,
+    os::fd::{AsRawFd, OwnedFd},
     panic::catch_unwind,
     ptr::{self, NonNull},
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+    },
+    thread::{self, ThreadId},
 };
 
 use rustix::event::{EventfdFlags, eventfd};
@@ -44,7 +50,7 @@ struct MpvEvent {
     data: *mut c_void,
 }
 
-pub(super) enum Event {
+pub(crate) enum Event {
     Empty,
     Shutdown,
     EndOfFile,
@@ -54,6 +60,8 @@ pub(super) enum Event {
 const RENDER_END: c_uint = 0;
 const RENDER_API_TYPE: c_uint = 1;
 const RENDER_OPENGL_INIT: c_uint = 2;
+const RENDER_OPENGL_FBO: c_uint = 3;
+const RENDER_FLIP_Y: c_uint = 4;
 const RENDER_WAYLAND_DISPLAY: c_uint = 9;
 
 #[repr(C)]
@@ -65,6 +73,14 @@ struct RenderHandle {
 struct RenderParam {
     kind: c_uint,
     data: *mut c_void,
+}
+
+#[repr(C)]
+struct OpenGlFbo {
+    framebuffer: c_int,
+    width: c_int,
+    height: c_int,
+    internal_format: c_int,
 }
 
 pub(crate) type GlResolver = dyn Fn(&CStr) -> *const c_void + Send + Sync;
@@ -110,6 +126,13 @@ unsafe extern "C" {
         params: *mut RenderParam,
     ) -> c_int;
     fn mpv_render_context_free(context: *mut RenderHandle);
+    fn mpv_render_context_update(context: *mut RenderHandle) -> u64;
+    fn mpv_render_context_render(context: *mut RenderHandle, params: *mut RenderParam) -> c_int;
+    fn mpv_render_context_set_update_callback(
+        context: *mut RenderHandle,
+        callback: Option<unsafe extern "C" fn(*mut c_void)>,
+        data: *mut c_void,
+    );
 }
 
 pub(super) struct Client {
@@ -131,9 +154,70 @@ unsafe extern "C" fn notify(data: *mut c_void) {
 }
 
 pub(crate) struct WindowContext {
-    renderer: NonNull<RenderHandle>,
-    egl: NonNull<c_void>,
+    target: Arc<RenderTarget>,
     client: ManuallyDrop<Client>,
+    media: ManuallyDrop<Option<File>>,
+}
+
+pub(crate) struct RenderTarget {
+    renderer: AtomicPtr<RenderHandle>,
+    egl: usize,
+    owner: ThreadId,
+}
+
+impl RenderTarget {
+    fn is_current(&self) -> bool {
+        // SAFETY: EGL returns the current context for this thread.
+        self.owner == thread::current().id() && unsafe { eglGetCurrentContext() }.addr() == self.egl
+    }
+
+    pub(crate) fn paint(&self, width: i32, height: i32) -> io::Result<()> {
+        if width <= 0 || height <= 0 {
+            return Ok(());
+        }
+        if !self.is_current() {
+            return Err(io::Error::other("The video OpenGL context is not current."));
+        }
+        let renderer = self.renderer.load(Ordering::Relaxed);
+        if renderer.is_null() {
+            return Ok(());
+        }
+        let mut fbo = OpenGlFbo {
+            framebuffer: 0,
+            width,
+            height,
+            internal_format: 0,
+        };
+        let mut flip: c_int = 1;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_OPENGL_FBO,
+                data: ptr::from_mut(&mut fbo).cast(),
+            },
+            RenderParam {
+                kind: RENDER_FLIP_Y,
+                data: ptr::from_mut(&mut flip).cast(),
+            },
+            RenderParam {
+                kind: RENDER_END,
+                data: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: This path only runs on the owner thread with the original
+        // context current. Destruction is serialized on that same thread.
+        // Glow is painting the default framebuffer and the parameters live
+        // through the call.
+        let result = unsafe {
+            mpv_render_context_update(renderer);
+            mpv_render_context_render(renderer, params.as_mut_ptr())
+        };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not render the video ({result})."
+            )));
+        }
+        Ok(())
+    }
 }
 
 unsafe extern "C" fn resolve_gl(context: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -194,28 +278,75 @@ impl WindowContext {
         }
         let renderer = NonNull::new(renderer)
             .ok_or_else(|| io::Error::other("libmpv returned no OpenGL context."))?;
+        // SAFETY: The callback points to the client's stable, live eventfd and
+        // is cleared before the client is destroyed.
+        unsafe {
+            mpv_render_context_set_update_callback(
+                renderer.as_ptr(),
+                Some(notify),
+                ptr::from_ref(client.wakeup.as_ref()).cast_mut().cast(),
+            );
+        }
         Ok(Self {
-            renderer,
-            egl,
+            target: Arc::new(RenderTarget {
+                renderer: AtomicPtr::new(renderer.as_ptr()),
+                egl: egl.as_ptr().addr(),
+                owner: thread::current().id(),
+            }),
             client: ManuallyDrop::new(client),
+            media: ManuallyDrop::new(None),
         })
+    }
+
+    pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
+        if self.media.is_some() {
+            return Err(io::Error::other("The worker already has a video."));
+        }
+        let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
+        *self.media = Some(media);
+        self.client.load(&uri)
+    }
+
+    pub(crate) fn next_event(&mut self) -> io::Result<Event> {
+        self.client.next_event()
+    }
+
+    pub(crate) fn wakeup(&self) -> &OwnedFd {
+        self.client.wakeup()
+    }
+
+    pub(crate) fn target(&self) -> Arc<RenderTarget> {
+        self.target.clone()
     }
 }
 
 impl Drop for WindowContext {
     fn drop(&mut self) {
-        // SAFETY: EGL returns the current context for this thread.
-        if unsafe { eglGetCurrentContext() } != self.egl.as_ptr() {
-            // During abnormal window teardown the OS reclaims both handles.
-            // Destroying either in this state would violate the render API.
+        let renderer = self
+            .target
+            .renderer
+            .swap(ptr::null_mut(), Ordering::Relaxed);
+        if !self.target.is_current() {
+            // The process releases these resources after an abnormal window teardown.
             eprintln!("libmpv OpenGL context was unavailable during window teardown.");
             return;
         }
-        // SAFETY: The creating EGL context is current and no rendering calls
-        // can outlive this owner. The renderer must be freed before its client.
+        // SAFETY: The original context is current on the owner thread. The
+        // pointer is cleared so retained paint callbacks cannot use it again.
         unsafe {
-            mpv_render_context_free(self.renderer.as_ptr());
+            mpv_render_context_set_update_callback(renderer, None, ptr::null_mut());
+            mpv_render_context_free(renderer);
+        }
+        if self.client.idle().is_ok_and(|idle| !idle)
+            && let Err(error) = self.client.stop()
+        {
+            eprintln!("{error}");
+        }
+        // SAFETY: The renderer has been released and no native code uses the
+        // borrowed media descriptor after the client's synchronous teardown.
+        unsafe {
             ManuallyDrop::drop(&mut self.client);
+            ManuallyDrop::drop(&mut self.media);
         }
     }
 }

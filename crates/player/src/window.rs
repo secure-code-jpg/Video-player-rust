@@ -1,10 +1,20 @@
-//! Native Wayland window and launcher shutdown handling.
+//! Native Wayland window, launcher messages and frame presentation.
 #![forbid(unsafe_code)]
 
-use std::{io, os::fd::AsFd, thread};
+use std::{
+    cell::RefCell,
+    fs::File,
+    io,
+    os::fd::{AsFd, BorrowedFd},
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread,
+};
 
-use eframe::egui;
-use protocol::{Incoming, Message, Sender};
+use eframe::{egui, egui_glow::CallbackFn};
+use protocol::{Incoming, Message, SelectionError, Sender};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -12,16 +22,19 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{Mpv, WindowContext};
+use crate::mpv::{self, Event, WindowContext};
 
-pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
+pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
     thread::scope(|scope| {
+        let cancel_listener = CancelListener(control.as_fd());
         let mut listener = None;
+        let playback_error = RefCell::new(None);
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default().with_inner_size([800.0, 450.0]),
             ..Default::default()
         };
+        let playback_error_ref = &playback_error;
         let result = eframe::run_native(
             "Video Player",
             options,
@@ -34,60 +47,203 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     .as_deref()
                     .filter(|_| creation.gl.is_some())
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
-                let render = Mpv::open_window_context(display.display, resolver)?;
+                let mut render = mpv::open_window_context(display.display, resolver)?;
+                let has_video = media.is_some();
+                if let Some(media) = media {
+                    render.load(media)?;
+                }
 
                 let endpoint = control.as_fd().try_clone_to_owned()?;
+                let wakeup = render.wakeup().as_fd().try_clone_to_owned()?;
                 let context = creation.egui_ctx.clone();
+                let (selections, responses) = mpsc::sync_channel(1);
                 listener = Some(thread::Builder::new().spawn_scoped(scope, move || {
-                    let result = wait_for_shutdown(endpoint);
+                    let result = monitor(endpoint, wakeup, &context, &selections);
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
                     result
                 })?);
                 protocol::send_control(control, Message::Ready, None)?;
                 Ok(Box::new(PlayerWindow {
                     render: Some(render),
+                    has_video,
+                    control: control.as_fd(),
+                    responses,
+                    selecting: false,
+                    status: None,
+                    playback_error: playback_error_ref,
+                    paint_error: Arc::new(OnceLock::new()),
                 }))
             }),
         );
 
+        drop(cancel_listener);
         if let Some(listener) = listener {
-            // Wakes the listener when the window was closed locally.
-            let _ = shutdown(control, Shutdown::Read);
-            let listener_result = listener
+            listener
                 .join()
-                .map_err(|_| io::Error::other("The window control thread failed."))?;
-            listener_result?;
+                .map_err(|_| io::Error::other("The window control thread failed."))??;
         }
 
+        if let Some(error) = playback_error.into_inner() {
+            return Err(error);
+        }
         result.map_err(|error| io::Error::other(error.to_string()))
     })
 }
 
-fn wait_for_shutdown(control: impl AsFd) -> io::Result<()> {
-    let mut descriptors = [PollFd::new(&control, PollFlags::IN)];
+struct CancelListener<'a>(BorrowedFd<'a>);
+
+impl Drop for CancelListener<'_> {
+    fn drop(&mut self) {
+        // Wakes the listener when the window was closed locally.
+        let _ = shutdown(self.0, Shutdown::Read);
+    }
+}
+
+fn monitor(
+    control: impl AsFd,
+    wakeup: impl AsFd,
+    context: &egui::Context,
+    selections: &SyncSender<Option<SelectionError>>,
+) -> io::Result<()> {
     loop {
+        let mut descriptors = [
+            PollFd::new(&control, PollFlags::IN),
+            PollFd::new(&wakeup, PollFlags::IN),
+        ];
         match poll(&mut descriptors, None) {
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.into()),
-            Ok(_) => break,
+            Ok(_) => {}
+        }
+        let control_events = descriptors[0].revents();
+        let render_events = descriptors[1].revents();
+        if control_events.intersects(PollFlags::ERR | PollFlags::NVAL)
+            || render_events.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+        {
+            return Err(io::Error::other("The window event source failed."));
+        }
+        if control_events.intersects(PollFlags::IN | PollFlags::HUP) {
+            let response = match protocol::receive_control(&control, Sender::Launcher)? {
+                None | Some(Incoming::Control(Message::Shutdown)) => return Ok(()),
+                Some(Incoming::Control(Message::SelectionCancelled)) => None,
+                Some(Incoming::Control(Message::SelectionFailed(error))) => Some(error),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unexpected launcher message.",
+                    ));
+                }
+            };
+            let _ = selections.try_send(response);
+            context.request_repaint();
+        }
+        if render_events.contains(PollFlags::IN) {
+            let mut counter = [0; size_of::<u64>()];
+            match rustix::io::read(&wakeup, &mut counter) {
+                Ok(_) | Err(Errno::AGAIN | Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+            context.request_repaint();
+        }
+    }
+}
+
+struct PlayerWindow<'a> {
+    render: Option<WindowContext>,
+    has_video: bool,
+    control: BorrowedFd<'a>,
+    responses: Receiver<Option<SelectionError>>,
+    selecting: bool,
+    status: Option<String>,
+    playback_error: &'a RefCell<Option<io::Error>>,
+    paint_error: Arc<OnceLock<io::Error>>,
+}
+
+impl PlayerWindow<'_> {
+    fn fail(&self, context: &egui::Context, error: io::Error) {
+        self.playback_error.replace(Some(error));
+        context.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+impl eframe::App for PlayerWindow<'_> {
+    fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Ok(response) = self.responses.try_recv() {
+            self.selecting = false;
+            self.status = response.map(|error| error.to_string());
+        }
+        if let Some(error) = self.paint_error.get() {
+            self.fail(context, io::Error::other(error.to_string()));
+            return;
+        }
+        if let Some(render) = &mut self.render {
+            loop {
+                match render.next_event() {
+                    Ok(Event::Empty) => break,
+                    Ok(Event::Other) => {}
+                    Ok(Event::Shutdown | Event::EndOfFile) => {
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
+                        break;
+                    }
+                    Err(error) => {
+                        self.fail(context, error);
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    match protocol::receive_control(control, Sender::Launcher)? {
-        None | Some(Incoming::Control(Message::Shutdown)) => Ok(()),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Unexpected launcher message in the empty player.",
-        )),
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.has_video
+            && let Some(render) = &self.render
+        {
+            let target = render.target();
+            let error = self.paint_error.clone();
+            let context = ui.ctx().clone();
+            ui.painter().add(egui::PaintCallback {
+                rect: ui.clip_rect(),
+                callback: Arc::new(CallbackFn::new(move |info, painter| {
+                    let [width, height] = info.screen_size_px;
+                    if painter.intermediate_fbo().is_some() {
+                        let _ = error.set(io::Error::other(
+                            "Glow did not provide the default framebuffer.",
+                        ));
+                        context.request_repaint();
+                        return;
+                    }
+                    let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height))
+                    else {
+                        return;
+                    };
+                    if let Err(failure) = target.paint(width, height) {
+                        let _ = error.set(failure);
+                        context.request_repaint();
+                    }
+                })),
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            if ui
+                .add_enabled(!self.selecting, egui::Button::new("Open"))
+                .clicked()
+            {
+                match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
+                    Ok(()) => {
+                        self.selecting = true;
+                        self.status = None;
+                    }
+                    Err(error) => self.fail(ui.ctx(), error),
+                }
+            }
+            if let Some(status) = &self.status {
+                ui.label(status);
+            }
+        });
     }
-}
-
-struct PlayerWindow {
-    render: Option<WindowContext>,
-}
-
-impl eframe::App for PlayerWindow {
-    fn ui(&mut self, _ui: &mut egui::Ui, _frame: &mut eframe::Frame) {}
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         drop(self.render.take());
