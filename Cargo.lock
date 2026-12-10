@@ -1192,6 +1192,7 @@ dependencies = [
  "rustix 1.1.6",
  "url",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]
