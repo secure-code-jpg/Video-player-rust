@@ -155,7 +155,7 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
             c"/".to_bytes_with_nul(),
             &argv,
             fds,
-            &HashMap::new(),
+            &HashMap::from([("LANG", "C.UTF-8")]),
             CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS | NOTIFY_START,
             &options,
         )
