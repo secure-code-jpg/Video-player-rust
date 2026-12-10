@@ -1,4 +1,4 @@
-name: Validate launcher portal access
+name: Validate sandboxed worker startup
 
 on:
     push:
@@ -19,7 +19,7 @@ jobs:
               run: |
                   sudo apt-get update
                   sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston
-            - name: Check typed portal client and host rejection
+            - name: Check launcher and host rejection
               run: |
                   cd "$RUNNER_TEMP/source"
                   rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
@@ -37,7 +37,7 @@ jobs:
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
                   appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
-            - name: T065–T066 Query the installed portal from the Flatpak launcher
+            - name: T067–T081 Exercise sandboxed startup and fail-closed behavior
               run: |
                   cd "$RUNNER_TEMP/source"
                   dbus-run-session -- bash -euo pipefail <<'PROBE'
@@ -73,5 +73,14 @@ jobs:
                   done
                   test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
                   flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
-                  flatpak run --user "$app_id"
+                  timeout 20s flatpak run --user "$app_id"
+                  if timeout 20s flatpak run --user --env=DBUS_SESSION_BUS_ADDRESS=unix:path=/missing-portal-bus "$app_id" > "$RUNNER_TEMP/no-portal.log" 2>&1; then
+                      echo "Launcher unexpectedly succeeded without the portal"
+                      exit 1
+                  else
+                      result=$?
+                      test "$result" -eq 1
+                  fi
+                  cat "$RUNNER_TEMP/no-portal.log"
+                  grep -F 'Flatpak Spawn portal error' "$RUNNER_TEMP/no-portal.log"
                   PROBE
