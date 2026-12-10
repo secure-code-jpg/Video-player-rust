@@ -102,43 +102,43 @@ project/
 
 ## **Phase 3 — Dependency configuration**
 
-- [ ] **T027.** Verify the latest stable egui and eframe releases.
+- [x] **T027.** Verify the latest stable egui and eframe releases.
 
-- [ ] **T028.** Add eframe with default features disabled.
+- [x] **T028.** Add eframe with default features disabled.
 
-- [ ] **T029.** Enable only the required Wayland, Glow and font features.
+- [x] **T029.** Enable only the required Wayland, Glow and font features.
 
-- [ ] **T030.** Use eframe's egui re-export where practical.
+- [x] **T030.** Use eframe's egui re-export where practical.
 
-- [ ] **T031.** Use eframe's Glow integration rather than creating a second OpenGL abstraction.
+- [x] **T031.** Use eframe's Glow integration rather than creating a second OpenGL abstraction.
 
-- [ ] **T032.** Add `zbus` exclusively to the launcher.
+- [x] **T032.** Add `zbus` exclusively to the launcher.
 
-- [ ] **T033.** Select the smallest supported zbus feature configuration that provides the necessary D-Bus client functionality.
+- [x] **T033.** Select the smallest supported zbus feature configuration that provides the necessary D-Bus client functionality.
 
-- [ ] **T034.** Add the `url` library exclusively to the launcher.
+- [x] **T034.** Add the `url` library exclusively to the launcher.
 
-- [ ] **T035.** Disable unnecessary optional URL library features.
+- [x] **T035.** Disable unnecessary optional URL library features.
 
-- [ ] **T036.** Add `rustix` with only the required system-call features.
+- [x] **T036.** Add `rustix` with only the required system-call features.
 
-- [ ] **T037.** Generate and commit `Cargo.lock`.
+- [x] **T037.** Generate and commit `Cargo.lock`.
 
-- [ ] **T038.** Inspect dependency features:
+- [x] **T038.** Inspect dependency features:
 
 ```
 cargo tree --workspace -e features
 ```
 
-- [ ] **T039.** Inspect duplicate dependencies:
+- [x] **T039.** Inspect duplicate dependencies:
 
 ```
 cargo tree --workspace --duplicates
 ```
 
-- [ ] **T040.** Investigate every unexpected dependency.
+- [x] **T040.** Investigate every unexpected dependency. Check the active Linux build separately from optional and cross-platform packages recorded in the lockfile.
 
-- [ ] **T041.** Verify that the application does not enable X11, WGPU, clipboard integration, browser link handling or persistence through the egui dependency graph.
+- [x] **T041.** Verify that the application does not enable X11, WGPU, clipboard integration, browser link handling or persistence through the egui dependency graph.
 
 - [ ] **T042.** Audit all resolved dependencies for known vulnerabilities.
 
