@@ -14,9 +14,7 @@ use rustix::{
     },
 };
 
-use crate::Message;
-
-const MAX_PACKET_BYTES: usize = 256;
+use crate::{MAX_PACKET_BYTES, Message};
 
 /// The endpoint expected to have sent a packet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,7 +43,7 @@ pub fn send_control(
             "The packet and descriptor do not match.",
         ));
     }
-    let mut payload = [0; 3];
+    let mut payload = Vec::with_capacity(3);
     let packet = message.encode(&mut payload);
     let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = SendAncillaryBuffer::new(&mut storage);
@@ -113,11 +111,12 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
     let message = Message::decode(packet)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 
-    let expected_sender = match message {
+    let expected_sender = match &message {
         Message::Ready
         | Message::RequestOpenVideo
         | Message::RequestOpenSubtitle
-        | Message::Closing => Sender::Worker,
+        | Message::Closing
+        | Message::WorkerError(_) => Sender::Worker,
         Message::SelectionCancelled
         | Message::SubtitleDescriptor
         | Message::SelectionFailed(_)
@@ -180,6 +179,18 @@ mod tests {
     }
 
     #[test]
+    fn worker_error_is_delivered_to_the_launcher() -> io::Result<()> {
+        let (launcher, worker) = control_socket_pair()?;
+        let detail = "libmpv could not initialize the VA-API device.";
+        send_control(&worker, Message::WorkerError(detail.to_owned()), None)?;
+        assert!(matches!(
+            receive_control(&launcher, Sender::Worker)?,
+            Some(Incoming::Control(Message::WorkerError(message))) if message == detail
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn rejects_writable_files_and_nonfiles() -> io::Result<()> {
         let (launcher, worker) = control_socket_pair()?;
         let writable = memfd_create("control-test", MemfdFlags::CLOEXEC)?;
@@ -204,7 +215,7 @@ mod tests {
         );
 
         let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
-        let mut bytes = [0; 3];
+        let mut bytes = Vec::new();
         let packet = Message::Ready.encode(&mut bytes);
         let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut ancillary = SendAncillaryBuffer::new(&mut storage);

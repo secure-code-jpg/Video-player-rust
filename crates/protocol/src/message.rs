@@ -4,7 +4,7 @@ use std::{error::Error, fmt};
 
 const VERSION: u8 = 1;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Message {
     Ready,
     RequestOpenVideo,
@@ -14,6 +14,7 @@ pub enum Message {
     SelectionFailed(SelectionError),
     Shutdown,
     Closing,
+    WorkerError(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +42,7 @@ pub enum DecodeError {
     UnsupportedVersion(u8),
     UnknownOpcode(u8),
     InvalidSelectionError(u8),
+    InvalidUtf8,
 }
 
 impl fmt::Display for DecodeError {
@@ -54,6 +56,7 @@ impl fmt::Display for DecodeError {
             Self::InvalidSelectionError(code) => {
                 write!(formatter, "Unknown selection error {code}.")
             }
+            Self::InvalidUtf8 => formatter.write_str("Worker error is not valid UTF-8."),
         }
     }
 }
@@ -61,29 +64,44 @@ impl fmt::Display for DecodeError {
 impl Error for DecodeError {}
 
 impl Message {
-    /// Encode the message into a caller-owned buffer of three bytes.
-    pub fn encode(self, buffer: &mut [u8; 3]) -> &[u8] {
-        let (opcode, error) = match self {
-            Self::Ready => (1, None),
-            Self::RequestOpenVideo => (2, None),
-            Self::RequestOpenSubtitle => (3, None),
-            Self::SelectionCancelled => (4, None),
-            Self::SubtitleDescriptor => (5, None),
-            Self::SelectionFailed(error) => (6, Some(error)),
-            Self::Shutdown => (7, None),
-            Self::Closing => (8, None),
+    /// Encode a message into a caller-owned buffer.
+    pub fn encode(self, buffer: &mut Vec<u8>) -> &[u8] {
+        let opcode = match &self {
+            Self::Ready => 1,
+            Self::RequestOpenVideo => 2,
+            Self::RequestOpenSubtitle => 3,
+            Self::SelectionCancelled => 4,
+            Self::SubtitleDescriptor => 5,
+            Self::SelectionFailed(_) => 6,
+            Self::Shutdown => 7,
+            Self::Closing => 8,
+            Self::WorkerError(_) => 9,
         };
-        buffer[0] = VERSION;
-        buffer[1] = opcode;
-        if let Some(error) = error {
-            buffer[2] = match error {
-                SelectionError::PortalUnavailable => 1,
-                SelectionError::InvalidSelection => 2,
-                SelectionError::FileUnavailable => 3,
-            };
-            return buffer;
+        buffer.clear();
+        buffer.extend_from_slice(&[VERSION, opcode]);
+        match self {
+            Self::SelectionFailed(error) => {
+                buffer.push(match error {
+                    SelectionError::PortalUnavailable => 1,
+                    SelectionError::InvalidSelection => 2,
+                    SelectionError::FileUnavailable => 3,
+                });
+            }
+            Self::WorkerError(message) => {
+                let message = if message.is_empty() {
+                    "Worker failed without details."
+                } else {
+                    message.as_str()
+                };
+                let mut end = message.len().min(crate::MAX_PACKET_BYTES - buffer.len());
+                while !message.is_char_boundary(end) {
+                    end -= 1;
+                }
+                buffer.extend_from_slice(&message.as_bytes()[..end]);
+            }
+            _ => {}
         }
-        &buffer[..2]
+        buffer
     }
 
     /// Reject unknown versions, opcodes, enum values, and trailing data.
@@ -107,7 +125,11 @@ impl Message {
             (6, [code]) => Err(DecodeError::InvalidSelectionError(*code)),
             (7, []) => Ok(Self::Shutdown),
             (8, []) => Ok(Self::Closing),
-            (1..=8, _) => Err(DecodeError::InvalidLength),
+            (9, payload) if !payload.is_empty() => {
+                let message = std::str::from_utf8(payload).map_err(|_| DecodeError::InvalidUtf8)?;
+                Ok(Self::WorkerError(message.to_owned()))
+            }
+            (1..=9, _) => Err(DecodeError::InvalidLength),
             (opcode, _) => Err(DecodeError::UnknownOpcode(opcode)),
         }
     }
@@ -130,10 +152,23 @@ mod tests {
             Message::SelectionFailed(SelectionError::FileUnavailable),
             Message::Shutdown,
             Message::Closing,
+            Message::WorkerError("libmpv initialization failed".to_owned()),
         ];
+        let mut buffer = Vec::new();
         for message in messages {
-            assert_eq!(Message::decode(message.encode(&mut [0; 3])), Ok(message));
+            let packet = message.clone().encode(&mut buffer);
+            assert_eq!(Message::decode(packet), Ok(message));
         }
+    }
+
+    #[test]
+    fn worker_error_packets_are_bounded_without_splitting_utf8() {
+        let message = Message::WorkerError("é".repeat(crate::MAX_PACKET_BYTES));
+        let mut buffer = Vec::new();
+        let packet = message.encode(&mut buffer);
+        assert_eq!(packet.len(), crate::MAX_PACKET_BYTES);
+        assert!(std::str::from_utf8(packet).is_ok());
+        assert!(matches!(Message::decode(packet), Ok(Message::WorkerError(_))));
     }
 
     #[test]
@@ -145,7 +180,9 @@ mod tests {
             Message::decode(&[2, 1]),
             Err(DecodeError::UnsupportedVersion(2))
         );
-        assert_eq!(Message::decode(&[1, 9]), Err(DecodeError::UnknownOpcode(9)));
+        assert_eq!(Message::decode(&[1, 10]), Err(DecodeError::UnknownOpcode(10)));
+        assert_eq!(Message::decode(&[1, 9]), Err(DecodeError::InvalidLength));
+        assert_eq!(Message::decode(&[1, 9, 0xff]), Err(DecodeError::InvalidUtf8));
         assert_eq!(
             Message::decode(&[1, 6, 4]),
             Err(DecodeError::InvalidSelectionError(4))

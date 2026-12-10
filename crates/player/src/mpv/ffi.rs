@@ -66,7 +66,8 @@ pub(crate) enum Event {
     Position(Option<f64>),
     Duration(Option<f64>),
     Paused(bool),
-    CommandFailed(c_int),
+    CommandFailed(String),
+    PlaybackError(String),
     Other,
 }
 
@@ -152,6 +153,7 @@ unsafe extern "C" {
     fn mpv_command_async(handle: *mut MpvHandle, id: u64, args: *const *const c_char) -> c_int;
     fn mpv_command(handle: *mut MpvHandle, args: *const *const c_char) -> c_int;
     fn mpv_wait_event(handle: *mut MpvHandle, timeout: f64) -> *mut MpvEvent;
+    fn mpv_error_string(error: c_int) -> *const c_char;
     fn mpv_set_wakeup_callback(
         handle: *mut MpvHandle,
         callback: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -590,7 +592,9 @@ impl Client {
         match event.event_id {
             MPV_EVENT_NONE => Ok(Event::Empty),
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
-            MPV_EVENT_COMMAND_REPLY if event.error < 0 => Ok(Event::CommandFailed(event.error)),
+            MPV_EVENT_COMMAND_REPLY if event.error < 0 => {
+                Ok(Event::CommandFailed(mpv_error_message(event.error)))
+            }
             MPV_EVENT_PROPERTY_CHANGE => {
                 // SAFETY: This event ID carries a property with the same lifetime as the event.
                 let property = unsafe { event.data.cast::<EventProperty>().as_ref() };
@@ -605,15 +609,27 @@ impl Client {
                     .ok_or_else(|| io::Error::other("libmpv returned no end-of-file data."))?;
                 match end.reason {
                     MPV_END_FILE_REASON_EOF => Ok(Event::EndOfFile),
-                    MPV_END_FILE_REASON_ERROR => Err(io::Error::other(format!(
-                        "The selected video could not be played ({}).",
-                        end.error
-                    ))),
-                    _ => Err(io::Error::other("Unexpected end of video.")),
+                    MPV_END_FILE_REASON_ERROR => {
+                        Ok(Event::PlaybackError(mpv_error_message(end.error)))
+                    }
+                    _ => Ok(Event::Other),
                 }
             }
             _ => Ok(Event::Other),
         }
+    }
+}
+
+fn mpv_error_message(error: c_int) -> String {
+    // SAFETY: libmpv returns a pointer to a static, NUL-terminated error string.
+    let message = unsafe { mpv_error_string(error) };
+    if message.is_null() {
+        format!("Unknown libmpv error ({error}).")
+    } else {
+        // SAFETY: The non-null pointer is the static string returned by libmpv.
+        unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
