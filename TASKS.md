@@ -338,13 +338,13 @@ Use a maximum application IPC message size of 256 bytes initially. Media content
 
 - [x] **T110.** Validate the opened descriptor rather than relying on a separate pre-open metadata check.
 
-- [x] **T111.** Transfer the descriptor to the worker without exposing the original path. The private D-Bus Spawn test verifies the fixed video descriptor slot and executable arguments. The installed Flatpak worker read the disposable fixture after replacement. [Installed descriptor delivery](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48565382917)
+- [x] **T111.** Transfer the descriptor to the worker without exposing the original path. The private D-Bus Spawn test verifies the fixed video descriptor slot and executable arguments. The installed Flatpak worker read the disposable fixture after replacement. [Installed descriptor delivery](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
-- [x] **T112.** Verify that the worker cannot reopen the media with write access through `/proc/self/fd` or another available mechanism. The disposable fixture stayed readable and denied a writable reopen with the production Landlock policy active in the installed worker. [Installed write-isolation assertion](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48566948375)
+- [x] **T112.** Verify that the worker cannot reopen the media with write access through `/proc/self/fd` or another available mechanism. The disposable fixture stayed readable and denied a writable reopen with the production Landlock policy active in the installed worker. [Installed write-isolation assertion](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
 - [x] **T113.** Test filenames containing spaces, Unicode, percent encoding, unusual characters, long names and encoded separators.
 
-- [ ] **T114.** Test document-portal paths, symbolic links, FIFOs, directories and inaccessible files. Native tests cover document-portal URI conversion and rejection of symlinks, FIFOs, directories and inaccessible files. Opening through the mounted document portal is pending.
+- [x] **T114.** Test document-portal paths, symbolic links, FIFOs, directories and inaccessible files. Native tests cover rejection of symlinks, FIFOs, directories and inaccessible files. The installed Flatpak opened and forwarded a mounted document with Unicode, spaces and reserved URI characters in its filename. [Installed document-portal test](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
 ### Phase 7 verification
 
@@ -352,7 +352,7 @@ Rust 1.100.1 passed workspace tests, Clippy and formatting. Run the separate D-B
 
 The chooser explicitly sends `writable=false`. The upstream FileChooser frontend may drop that option before forwarding to its backend. The launcher independently opens the selection read-only, sets close-on-exec and validates the opened descriptor. The installed fixture showed that a read-only inherited descriptor by itself allowed a writable reopen. The worker applies Landlock write and truncate restrictions before Ready. The installed fixture verified that reads still work and the worker is denied writable access.
 
-The Cloud workspace lacks the document portal's FUSE mount. Bubblewrap fails when setting up its UID map because the filesystem is read-only. Complete the installed Flatpak checks before moving on to libmpv.
+The installed Flatpak checks passed on GitHub Actions. The Cloud workspace's Bubblewrap and FUSE restrictions prevent running those checks locally. [Phase 7 verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
 ### **URL policy**
 
@@ -380,9 +380,9 @@ XDG Desktop Portal+2
 
 ## **Phase 8 — Native MPV and FFmpeg build**
 
-- [ ] **T115.** Verify the latest stable MPV and FFmpeg releases.
+- [x] **T115.** Verify the latest stable MPV and FFmpeg releases. The upstream releases were MPV 0.42.0 and FFmpeg 9.1 on 10 December 2026. [MPV](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [FFmpeg](https://ffmpeg.org/download.html)
 
-- [ ] **T116.** Inspect which native dependencies are already provided by the selected runtime.
+- [x] **T116.** Inspect which native dependencies are already provided by the selected runtime. The Freedesktop SDK 26.08 inventory is recorded in [DEPENDENCIES.md](DEPENDENCIES.md). [Installed SDK inventory](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
 - [ ] **T117.** Verify ABI compatibility between all native libraries.
 
