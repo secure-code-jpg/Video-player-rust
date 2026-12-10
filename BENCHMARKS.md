@@ -12,3 +12,8 @@ Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and
 | Eight-hour playback | Resource growth and playback stability | Pending | Pending | |
 
 Record raw measurements or their source and distinguish hardware and software decoding runs. See [TASKS.md](TASKS.md) for the performance gates.
+
+
+## Phase 11 host validation
+
+The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability were verified. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md). This is environment evidence, not a measured playback benchmark; no CPU, RSS, GPU-engine, dropped-frame or decoder-selection measurements were supplied.
