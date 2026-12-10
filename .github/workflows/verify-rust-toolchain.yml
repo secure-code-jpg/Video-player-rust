@@ -1,0 +1,20 @@
+name: Verify pinned Rust compiler
+
+on:
+    push:
+        branches: [codex/verify-rust-toolchain]
+
+permissions: {}
+
+jobs:
+    verify:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - name: Install and verify Rust 1.100.1
+              run: |
+                  rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+                  rustc +1.100.1 --version
+                  cargo +1.100.1 --version
+                  cargo +1.100.1 clippy --version
+                  cargo +1.100.1 fmt --version
