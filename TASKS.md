@@ -20,9 +20,9 @@ Execute tasks in order. Verify each task before continuing.
 
 - [ ] **T008.** Create `THREAT_MODEL.md` identifying trusted and untrusted components.
 
-- [ ] **T009.** Select a project licence compatible with the chosen MPV and FFmpeg builds.
+- [x] **T009.** Select a project licence compatible with the chosen MPV and FFmpeg builds.
 
-- [ ] **T010.** Verify the latest stable Rust compiler.
+- [x] **T010.** Verify the latest stable Rust compiler.
 
 - [ ] **T011.** Pin the compiler in `rust-toolchain.toml`.
 
