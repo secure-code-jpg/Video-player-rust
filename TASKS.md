@@ -207,9 +207,9 @@ GitHub+1
 
 - [x] **T064.** Inspect the exact installed Flatpak `Spawn` portal interface. The hosted runner reported portal version 7 and supports mask 1.
 
-- [ ] **T065.** Implement a minimal typed zbus proxy for the required methods.
+- [x] **T065.** Implement a minimal typed zbus proxy for the required methods.
 
-- [ ] **T066.** Query the supported portal version and capabilities.
+- [x] **T066.** Query the supported portal version and capabilities.
 
 - [ ] **T067.** Implement restricted sandbox creation.
 
