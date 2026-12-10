@@ -17,6 +17,9 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair, sockopt};
 
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Maximum size of a control packet, including its protocol header.
+pub(crate) const MAX_PACKET_BYTES: usize = 1024;
+
 /// The only inherited descriptor used for worker IPC.
 pub const CONTROL_FD: u32 = 0;
 
