@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy"] }
+url = { version = "=2.5.9", default-features = false, features = ["std"] }
