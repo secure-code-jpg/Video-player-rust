@@ -134,7 +134,7 @@ pub(crate) async fn run() -> Result<(), Error> {
         .timeout(STARTUP_TIMEOUT, player_event(&mut signals, pid))
         .await
     {
-        Ok(Ok(PlayerEvent::Started)) => wait_for_exit(&mut signals, pid).await,
+        Ok(Ok(PlayerEvent::Started)) => exit_result(wait_for_exit(&mut signals, pid).await?),
         Ok(Ok(PlayerEvent::Exited(status))) => exit_result(status),
         Ok(Err(error)) => Err(error),
         Err(_) => {
@@ -189,10 +189,10 @@ async fn player_event(signals: &mut SignalStream<'_>, pid: u32) -> Result<Player
     }
 }
 
-async fn wait_for_exit(signals: &mut SignalStream<'_>, pid: u32) -> Result<(), Error> {
+async fn wait_for_exit(signals: &mut SignalStream<'_>, pid: u32) -> Result<u32, Error> {
     loop {
         if let PlayerEvent::Exited(status) = player_event(signals, pid).await? {
-            return exit_result(status);
+            return Ok(status);
         }
     }
 }
@@ -212,11 +212,12 @@ async fn stop_player(
     runtime: &SharedRuntime,
 ) {
     let _ = portal.spawn_signal(pid, SIGTERM, true).await;
-    if runtime
-        .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
-        .await
-        .is_err()
-    {
+    if !matches!(
+        runtime
+            .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+            .await,
+        Ok(Ok(_))
+    ) {
         let _ = portal.spawn_signal(pid, SIGKILL, true).await;
         let _ = runtime
             .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
