@@ -28,7 +28,9 @@
                 "install -Dm0755 target/release/launcher \"$FLATPAK_DEST/bin/launcher\"",
                 "install -Dm0755 target/release/player \"$FLATPAK_DEST/bin/player\"",
                 "install -Dm0644 \"$FLATPAK_ID.desktop\" \"$FLATPAK_DEST/share/applications/$FLATPAK_ID.desktop\"",
-                "install -Dm0644 LICENSE \"$FLATPAK_DEST/share/licenses/$FLATPAK_ID/LICENSE\""
+                "install -Dm0644 LICENSE \"$FLATPAK_DEST/share/licenses/$FLATPAK_ID/LICENSE\"",
+                "install -Dm0644 \"$FLATPAK_ID.metainfo.xml\" \"$FLATPAK_DEST/share/metainfo/$FLATPAK_ID.metainfo.xml\"",
+                "install -Dm0644 \"$FLATPAK_ID.svg\" \"$FLATPAK_DEST/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg\""
             ],
             "sources": [
                 {
@@ -51,6 +53,14 @@
                 {
                     "type": "file",
                     "path": "io.github.secure_code_jpg.VideoPlayer.desktop"
+                },
+                {
+                    "type": "file",
+                    "path": "io.github.secure_code_jpg.VideoPlayer.metainfo.xml"
+                },
+                {
+                    "type": "file",
+                    "path": "io.github.secure_code_jpg.VideoPlayer.svg"
                 },
                 "cargo-sources.json",
                 {

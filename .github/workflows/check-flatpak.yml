@@ -1,4 +1,4 @@
-name: Check Flatpak scaffold
+name: Validate installed Flatpak
 
 on:
     push:
@@ -15,22 +15,50 @@ jobs:
               run: |
                   git clone --no-tags --single-branch --branch codex/verify-flatpak https://github.com/secure-code-jpg/Video-player-rust.git "$RUNNER_TEMP/source"
                   git -C "$RUNNER_TEMP/source" checkout --detach "$GITHUB_SHA"
-            - name: Install Flatpak tooling
+            - name: Install Flatpak and Wayland test tooling
               run: |
                   sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils
-            - name: T049–T059 Validate packaging inputs
+                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston
+            - name: T060 Validate AppStream metainfo and desktop entry
               run: |
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
-                  flatpak-builder --show-manifest flatpak/io.github.secure_code_jpg.VideoPlayer.json > "$RUNNER_TEMP/expanded-manifest.json"
-                  python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["command"]=="launcher"; assert set(p["finish-args"])=={"--socket=wayland","--socket=pulseaudio","--device=dri"}' "$RUNNER_TEMP/expanded-manifest.json"
-            - name: Compile the packaging scaffold inside the SDK
+                  appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
+            - name: T061–T063 Build, install, inspect permissions and launch under Wayland
               run: |
                   cd "$RUNNER_TEMP/source"
                   dbus-run-session -- bash -euo pipefail <<'PROBE'
+                  app_id=io.github.secure_code_jpg.VideoPlayer
                   flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-                  flatpak-builder --user --install-deps-from=flathub --arch=x86_64 --disable-rofiles-fuse "$RUNNER_TEMP/build" flatpak/io.github.secure_code_jpg.VideoPlayer.json
+                  flatpak-builder --user --install --install-deps-from=flathub --arch=x86_64 --disable-rofiles-fuse "$RUNNER_TEMP/build" "flatpak/$app_id.json"
                   test -x "$RUNNER_TEMP/build/files/bin/launcher"
                   test -x "$RUNNER_TEMP/build/files/bin/player"
+                  test -f "$RUNNER_TEMP/build/files/share/metainfo/$app_id.metainfo.xml"
+                  flatpak info --user --show-permissions "$app_id" | tee "$RUNNER_TEMP/permissions"
+                  python3 - "$RUNNER_TEMP/permissions" <<'PY'
+                  import configparser
+                  import sys
+
+                  config = configparser.ConfigParser(interpolation=None)
+                  with open(sys.argv[1]) as file:
+                      config.read_file(file)
+                  assert config.sections() == ["Context"], config.sections()
+                  context = config["Context"]
+                  assert set(context) == {"sockets", "devices"}, dict(context)
+                  assert set(context["sockets"].strip(";").split(";")) == {"wayland", "pulseaudio"}
+                  assert context["devices"].strip(";") == "dri"
+                  PY
+                  export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-runtime"
+                  install -d -m0700 "$XDG_RUNTIME_DIR"
+                  unset DISPLAY
+                  export WAYLAND_DISPLAY=wayland-ci
+                  weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
+                  trap 'kill "$!" 2>/dev/null || true' EXIT
+                  for attempt in {1..100}; do
+                      test ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || break
+                      sleep 0.1
+                  done
+                  test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+                  flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
+                  flatpak run --user "$app_id"
                   PROBE
