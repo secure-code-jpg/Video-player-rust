@@ -10,6 +10,7 @@ These are candidates from the implementation brief. Verify release availability,
 | [zbus](https://docs.rs/zbus/latest/zbus/) | 6.6.0 | Launcher portal client with minimal client features | MIT |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | Launcher file URI validation with minimal features | MIT OR Apache-2.0 |
 | [rustix](https://github.com/bytecodealliance/rustix) | 1.1.6 | Linux file descriptors and system calls | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| [Landlock](https://landlock.io/) | 0.4.8 | Worker file write and truncate confinement | MIT OR Apache-2.0 |
 | [Freedesktop SDK](https://freedesktop-sdk.gitlab.io/documentation/) | 26.08 | Flatpak SDK and platform libraries | Per component |
 | [libmpv](https://github.com/mpv-player/mpv/blob/master/Copyright) | 0.42.0 | Player client and OpenGL rendering APIs | GPL-2.0-or-later by default |
 | [FFmpeg](https://ffmpeg.org/legal.html) | Pending runtime and build verification | Required local demuxers and decoders | LGPL-2.1-or-later by default, build-dependent |
@@ -26,11 +27,13 @@ Prefer maintained runtime libraries. Record the resolved versions, build options
 
 The launcher pins `zbus` 6.6.0 with `default-rt` and `proxy`, `url` 2.5.9 with `std`, and `rustix` 1.1.6 with `fs` and `std`. All disable default features. The zbus runtime enables Unix and TCP transport support upstream. The launcher must use the Unix session bus, and the Flatpak must deny runtime network access. The launcher uses the already resolved `zruntime` 0.2.4 directly with its `runtime` and `helper` features to enforce startup and shutdown deadlines on the same runtime as zbus. This adds no crate to the resolved dependency set.
 
-The player pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses the standard library and the existing rustix 1.1.6 crate with `fs`, `net`, and `std` enabled. Rustix creates the unnamed Unix sequenced-packet sockets and validates the type and access mode of received descriptors.
+The player pins `landlock` 0.4.8 to apply file write and truncate restrictions before Ready. The player also pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses the standard library and the existing rustix 1.1.6 crate with `fs`, `net`, and `std` enabled. Rustix creates the unnamed Unix sequenced-packet sockets and validates the type and access mode of received descriptors.
 
-[Cargo.lock](Cargo.lock) records all 333 resolved packages and registry checksums. The lockfile includes optional and cross-platform packages. The Linux feature tree and compiler artifacts showed no active clipboard, browser-link, X11, WGPU or ashpd dependencies. The duplicate report identified upstream requirements for different `rustix`, `thiserror` and `thiserror-impl` versions. Their upstream version constraints govern resolution.
+[Cargo.lock](Cargo.lock) records all 336 resolved packages and registry checksums. The lockfile includes optional and cross-platform packages. The Linux feature tree and compiler artifacts showed no active clipboard, browser-link, X11, WGPU or ashpd dependencies. The duplicate report identified upstream requirements for different `rustix`, `thiserror` and `thiserror-impl` versions. Their upstream version constraints govern resolution.
 
-Cargo Audit checked the lockfile against the RustSec database on 10 December 2026 and exited successfully. [Dependency validation run](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48511324246)
+Cargo Audit checked the pre-Landlock lockfile against the RustSec database on 10 December 2026 and exited successfully. [Dependency validation run](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48511324246)
+
+RustSec lists an advisory for enumflags2 releases before 0.7.7. The lockfile uses 0.7.12. The advisory inventory at b6bd079 lists no entries for Landlock or enumflags2_derive. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0035.html)
 
 ### Linux build inventory
 
@@ -69,6 +72,8 @@ The verification run recorded the following package versions and licences from C
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | emath | 0.38.0 | MIT OR Apache-2.0 |
 | endi | 1.1.1 | MIT |
+| enumflags2 | 0.7.12 | MIT OR Apache-2.0 |
+| enumflags2_derive | 0.7.12 | MIT OR Apache-2.0 |
 | epaint | 0.38.0 | MIT OR Apache-2.0 |
 | epaint_default_fonts | 0.38.0 | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 |
 | euclid | 0.22.14 | MIT OR Apache-2.0 |
@@ -108,6 +113,7 @@ The verification run recorded the following package versions and licences from C
 | khronos_api | 3.1.0 | Apache-2.0 |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | launcher | 0.1.0 | AGPL-3.0-or-later |
+| landlock | 0.4.8 | MIT OR Apache-2.0 |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
 | libloading | 0.8.9 | ISC |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT |
