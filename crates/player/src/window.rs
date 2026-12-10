@@ -28,7 +28,7 @@ use rustix::{
 
 use crate::mpv::{self, Action, Event, WindowContext};
 
-pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
+pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
     thread::scope(|scope| {
         let cancel_listener = CancelListener(control.as_fd());
         let mut listener = None;
@@ -52,10 +52,7 @@ pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
                     .filter(|_| creation.gl.is_some())
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
                 let mut render = mpv::open_window_context(display.display, resolver)?;
-                let has_video = media.is_some();
-                if let Some(media) = media {
-                    render.load(media)?;
-                }
+                let has_video = false;
 
                 let endpoint = control.as_fd().try_clone_to_owned()?;
                 let wakeup = render.wakeup().as_fd().try_clone_to_owned()?;
@@ -73,6 +70,7 @@ pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
                     control: control.as_fd(),
                     responses,
                     selecting: false,
+                    loading: false,
                     status: None,
                     software_decoding: false,
                     speed: 100,
@@ -100,6 +98,11 @@ pub(crate) fn run(control: &impl AsFd, media: Option<File>) -> io::Result<()> {
     })
 }
 
+enum PlayerResponse {
+    Selection(Option<SelectionError>),
+    Video(File),
+}
+
 struct CancelListener<'a>(BorrowedFd<'a>);
 
 impl Drop for CancelListener<'_> {
@@ -113,7 +116,7 @@ fn monitor(
     control: impl AsFd,
     wakeup: impl AsFd,
     context: &egui::Context,
-    selections: &SyncSender<Option<SelectionError>>,
+    selections: &SyncSender<PlayerResponse>,
 ) -> io::Result<()> {
     loop {
         let mut descriptors = [
@@ -135,8 +138,15 @@ fn monitor(
         if control_events.intersects(PollFlags::IN | PollFlags::HUP) {
             let response = match protocol::receive_control(&control, Sender::Launcher)? {
                 None | Some(Incoming::Control(Message::Shutdown)) => return Ok(()),
-                Some(Incoming::Control(Message::SelectionCancelled)) => None,
-                Some(Incoming::Control(Message::SelectionFailed(error))) => Some(error),
+                Some(Incoming::Control(Message::SelectionCancelled)) => {
+                    PlayerResponse::Selection(None)
+                }
+                Some(Incoming::Control(Message::SelectionFailed(error))) => {
+                    PlayerResponse::Selection(Some(error))
+                }
+                Some(Incoming::Video(descriptor)) => {
+                    PlayerResponse::Video(File::from(descriptor))
+                }
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -162,8 +172,9 @@ struct PlayerWindow<'a> {
     render: Option<WindowContext>,
     has_video: bool,
     control: BorrowedFd<'a>,
-    responses: Receiver<Option<SelectionError>>,
+    responses: Receiver<PlayerResponse>,
     selecting: bool,
+    loading: bool,
     status: Option<String>,
     software_decoding: bool,
     speed: u16,
@@ -177,7 +188,7 @@ struct PlayerWindow<'a> {
 
 impl PlayerWindow<'_> {
     fn open(&mut self, context: &egui::Context) {
-        if self.selecting {
+        if self.selecting || self.loading {
             return;
         }
         match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
@@ -284,7 +295,28 @@ impl eframe::App for PlayerWindow<'_> {
     fn logic(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         if let Ok(response) = self.responses.try_recv() {
             self.selecting = false;
-            self.status = response.map(|error| error.to_string());
+            match response {
+                PlayerResponse::Selection(error) => {
+                    self.status = error.map(|error| error.to_string());
+                }
+                PlayerResponse::Video(media) => {
+                    self.loading = true;
+                    match self.render.as_mut().map(|render| render.load(media)) {
+                        Some(Ok(())) => {
+                            self.has_video = true;
+                            self.status = None;
+                        }
+                        Some(Err(error)) => {
+                            self.loading = false;
+                            self.status = Some(error.to_string());
+                        }
+                        None => {
+                            self.loading = false;
+                            self.status = Some("The video renderer is unavailable.".to_owned());
+                        }
+                    }
+                }
+            }
         }
         if let Some(error) = self.paint_error.get() {
             self.fail(context, io::Error::other(error.to_string()));
@@ -294,7 +326,8 @@ impl eframe::App for PlayerWindow<'_> {
             loop {
                 match render.next_event() {
                     Ok(Event::Empty) => break,
-                    Ok(Event::Other) => {}
+                    Ok(Event::Other | Event::FileEnded) => {}
+                    Ok(Event::FileLoaded) => self.loading = false,
                     Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
                     Ok(Event::Position(position)) => self.position = position,
                     Ok(Event::Duration(duration)) => self.duration = duration,
@@ -303,6 +336,7 @@ impl eframe::App for PlayerWindow<'_> {
                         self.status = Some(format!("Playback command failed: {error}"));
                     }
                     Ok(Event::PlaybackError(error)) => {
+                        self.loading = false;
                         self.status = Some(format!("Playback failed: {error}"));
                     }
                     Ok(Event::Shutdown | Event::EndOfFile) => {
@@ -353,7 +387,7 @@ impl eframe::App for PlayerWindow<'_> {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             if ui
-                .add_enabled(!self.selecting, egui::Button::new("Open"))
+                .add_enabled(!self.selecting && !self.loading, egui::Button::new("Open"))
                 .clicked()
             {
                 self.open(ui.ctx());

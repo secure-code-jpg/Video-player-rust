@@ -25,7 +25,7 @@ fn main() -> io::Result<()> {
 fn run(control: &impl AsFd) -> io::Result<()> {
     confinement::restrict_file_writes()?;
     #[cfg(feature = "native-mpv")]
-    return window::run(control, mpv::inherited_video()?);
+    return window::run(control);
     #[cfg(not(feature = "native-mpv"))]
     protocol::send_control(control, protocol::Message::Ready, None)
 }

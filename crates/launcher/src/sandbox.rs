@@ -158,50 +158,33 @@ pub(crate) async fn run() -> Result<(), Error> {
 
     // Subscribe before spawning so a fast exit cannot race signal registration.
     let mut signals = portal.inner().receive_all_signals().await?;
-    let mut media = None;
-    loop {
-        let (control, worker_control) =
-            protocol::control_socket_pair().map_err(Error::ControlSocket)?;
-        let pid = {
-            let descriptors = spawn_descriptors(&worker_control, media.as_ref());
-            spawn_player(&portal, &descriptors).await?
-        };
-        drop(worker_control);
-        drop(media.take());
+    let (control, worker_control) =
+        protocol::control_socket_pair().map_err(Error::ControlSocket)?;
+    let pid = {
+        let descriptors = spawn_descriptors(&worker_control);
+        spawn_player(&portal, &descriptors).await?
+    };
+    drop(worker_control);
 
-        let result = supervise_worker(&mut signals, pid, control, &connection, &runtime).await;
-        match result {
-            Ok(WorkerOutcome::Exited(status)) => return status,
-            Ok(WorkerOutcome::Replace(descriptor)) => {
-                stop_player(&portal, &mut signals, pid, &runtime).await?;
-                media = Some(descriptor);
-            }
-            Ok(WorkerOutcome::Closing) => {
-                return exit_result(stop_player(&portal, &mut signals, pid, &runtime).await?);
-            }
-            Err(error) => {
-                let _ = stop_player(&portal, &mut signals, pid, &runtime).await;
-                return Err(error);
-            }
+    match supervise_worker(&mut signals, pid, control, &connection, &runtime).await {
+        Ok(WorkerOutcome::Exited(status)) => status,
+        Ok(WorkerOutcome::Closing) => {
+            exit_result(stop_player(&portal, &mut signals, pid, &runtime).await?)
+        }
+        Err(error) => {
+            let _ = stop_player(&portal, &mut signals, pid, &runtime).await;
+            Err(error)
         }
     }
 }
 
-fn spawn_descriptors<'fd>(
-    control: &'fd OwnedFd,
-    media: Option<&'fd OwnedFd>,
-) -> HashMap<u32, Fd<'fd>> {
-    let mut descriptors = HashMap::from([(protocol::CONTROL_FD, Fd::Borrowed(control.as_fd()))]);
-    if let Some(media) = media {
-        descriptors.insert(protocol::VIDEO_FD, Fd::Borrowed(media.as_fd()));
-    }
-    descriptors
+fn spawn_descriptors<'fd>(control: &'fd OwnedFd) -> HashMap<u32, Fd<'fd>> {
+    HashMap::from([(protocol::CONTROL_FD, Fd::Borrowed(control.as_fd()))])
 }
 
 enum WorkerOutcome {
     Exited(Result<(), Error>),
     Closing,
-    Replace(OwnedFd),
 }
 
 async fn supervise_worker(
@@ -311,9 +294,9 @@ async fn serve_requests(
         let Some(picked) = picked else {
             return Ok(WorkerOutcome::Closing);
         };
-        let (reply, subtitle) = match picked {
+        let (reply, descriptor) = match picked {
             Ok(Some(descriptor)) => match kind {
-                SelectionKind::Video => return Ok(WorkerOutcome::Replace(descriptor)),
+                SelectionKind::Video => (Message::VideoDescriptor, Some(descriptor)),
                 SelectionKind::Subtitle => (Message::SubtitleDescriptor, Some(descriptor)),
             },
             Ok(None) => (Message::SelectionCancelled, None),
@@ -323,7 +306,7 @@ async fn serve_requests(
             .timeout(
                 CONTROL_SEND_TIMEOUT,
                 control.write_with(|socket| {
-                    protocol::send_control(socket, reply.clone(), subtitle.as_ref().map(AsFd::as_fd))
+                    protocol::send_control(socket, reply.clone(), descriptor.as_ref().map(AsFd::as_fd))
                 }),
             )
             .await
@@ -435,7 +418,7 @@ async fn stop_player(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, os::fd::AsRawFd};
+    use std::cell::Cell;
 
     use super::*;
 
@@ -454,7 +437,7 @@ mod tests {
         ) -> zbus::fdo::Result<u32> {
             assert_eq!(cwd_path, c"/".to_bytes_with_nul());
             assert_eq!(argv, [c"/app/bin/player".to_bytes_with_nul()]);
-            assert_eq!(fds.len(), 2);
+            assert_eq!(fds.len(), 1);
             assert_eq!(envs.len(), 2);
             assert_eq!(envs["LANG"], "C.UTF-8");
             assert!(envs["WAYLAND_DISPLAY"].starts_with("wayland-"));
@@ -468,19 +451,13 @@ mod tests {
             );
             protocol::validate_control_socket(&fds[&protocol::CONTROL_FD])
                 .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
-            let video = &fds[&protocol::VIDEO_FD];
-            let mut text = String::new();
-            use std::io::Read;
-            let descriptor = video.as_fd().try_clone_to_owned().unwrap();
-            File::from(descriptor).read_to_string(&mut text).unwrap();
-            assert!(text.starts_with("Name:"));
             Ok(42)
         }
     }
 
     #[test]
     #[ignore = "run inside a private dbus-run-session"]
-    fn spawn_sends_video_descriptor_over_dbus_without_its_path() {
+    fn spawn_passes_only_the_control_socket() {
         zbus::block_on(async {
             let _portal = Builder::session()
                 .name("org.freedesktop.portal.Flatpak")
@@ -495,8 +472,7 @@ mod tests {
                 .unwrap();
             let portal = FlatpakProxy::new(&connection).await.unwrap();
             let (_, worker) = protocol::control_socket_pair().unwrap();
-            let video = File::open("/proc/self/status").unwrap().into();
-            let fds = spawn_descriptors(&worker, Some(&video));
+            let fds = spawn_descriptors(&worker);
             assert_eq!(spawn_player(&portal, &fds).await.unwrap(), 42);
         });
     }
@@ -585,33 +561,51 @@ mod tests {
     }
 
     #[test]
-    fn video_selection_supplies_only_a_fixed_inherited_descriptor() {
+    fn video_selection_is_sent_over_the_existing_control_socket() {
         zbus::block_on(async {
             let runtime = SharedRuntime::current().unwrap();
             let (launcher, worker) = protocol::control_socket_pair().unwrap();
             let launcher = AsyncIo::new(&runtime, File::from(launcher)).unwrap();
-            protocol::send_control(&worker, Message::RequestOpenVideo, None).unwrap();
-
-            let outcome = serve_requests(&launcher, &runtime, async |kind| {
+            let worker = AsyncIo::new(&runtime, File::from(worker)).unwrap();
+            let source = File::open("/proc/self/status").unwrap();
+            let selections = Cell::new(0);
+            let mut requests = pin!(serve_requests(&launcher, &runtime, async |kind| {
                 assert!(matches!(kind, SelectionKind::Video));
-                Ok(Some(File::open("/proc/self/status").unwrap().into()))
-            })
-            .await
-            .unwrap();
-            let WorkerOutcome::Replace(video) = outcome else {
-                panic!("Expected a replacement worker");
-            };
-            let (_, new_worker) = protocol::control_socket_pair().unwrap();
-            let descriptors = spawn_descriptors(&new_worker, Some(&video));
-            assert_eq!(descriptors.len(), 2);
-            assert_eq!(
-                descriptors[&protocol::VIDEO_FD].as_raw_fd(),
-                video.as_raw_fd()
-            );
-            assert_eq!(
-                descriptors[&protocol::CONTROL_FD].as_raw_fd(),
-                new_worker.as_raw_fd()
-            );
+                selections.set(selections.get() + 1);
+                Ok(Some(source.try_clone().unwrap().into()))
+            }));
+            let mut worker_task = pin!(async {
+                protocol::send_control(worker.get_ref(), Message::RequestOpenVideo, None).unwrap();
+                let incoming = worker
+                    .read_with(|socket| protocol::receive_control(socket, Sender::Launcher))
+                    .await
+                    .unwrap();
+                let Some(Incoming::Video(descriptor)) = incoming else {
+                    panic!("Expected the selected video descriptor");
+                };
+                let mut contents = String::new();
+                use std::io::Read;
+                File::from(descriptor).read_to_string(&mut contents).unwrap();
+                assert!(contents.starts_with("Name:"));
+                assert_eq!(selections.get(), 1);
+                protocol::send_control(worker.get_ref(), Message::Closing, None).unwrap();
+            });
+            let mut worker_finished = false;
+            let outcome = runtime
+                .timeout(
+                    Duration::from_secs(2),
+                    poll_fn(|context| {
+                        if !worker_finished {
+                            worker_finished = worker_task.as_mut().poll(context).is_ready();
+                        }
+                        requests.as_mut().poll(context)
+                    }),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(worker_finished);
+            assert!(matches!(outcome, WorkerOutcome::Closing));
         });
     }
 }

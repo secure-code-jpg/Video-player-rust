@@ -31,6 +31,7 @@ const POSITION_PROPERTY: u64 = 2;
 const DURATION_PROPERTY: u64 = 3;
 const PAUSE_PROPERTY: u64 = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
+const MPV_EVENT_FILE_LOADED: c_uint = 8;
 const MPV_END_FILE_REASON_EOF: c_uint = 0;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
 
@@ -62,6 +63,8 @@ pub(crate) enum Event {
     Empty,
     Shutdown,
     EndOfFile,
+    FileLoaded,
+    FileEnded,
     SoftwareDecoding(bool),
     Position(Option<f64>),
     Duration(Option<f64>),
@@ -197,6 +200,8 @@ pub(crate) struct WindowContext {
     target: Arc<RenderTarget>,
     client: ManuallyDrop<Client>,
     media: ManuallyDrop<Option<File>>,
+    pending_media: ManuallyDrop<Option<File>>,
+    properties_observed: bool,
 }
 
 pub(crate) struct RenderTarget {
@@ -335,6 +340,8 @@ impl WindowContext {
             }),
             client: ManuallyDrop::new(client),
             media: ManuallyDrop::new(None),
+            pending_media: ManuallyDrop::new(None),
+            properties_observed: false,
         })
     }
 
@@ -415,33 +422,55 @@ impl WindowContext {
     }
 
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
-        if self.media.is_some() {
-            return Err(io::Error::other("The worker already has a video."));
+        if self.pending_media.is_some() {
+            return Err(io::Error::other("A video replacement is already in progress."));
         }
-        for (id, name, format) in [
-            (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
-            (POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE),
-            (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
-            (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
-        ] {
-            // SAFETY: This initialized handle is exclusively owned, and each
-            // name is static. Fixed IDs identify the property events.
-            let result = unsafe {
-                mpv_observe_property(self.client.handle.as_ptr(), id, name.as_ptr(), format)
-            };
-            if result < 0 {
-                return Err(io::Error::other(format!(
-                    "Could not observe playback state ({result})."
-                )));
+        if !self.properties_observed {
+            for (id, name, format) in [
+                (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
+                (POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE),
+                (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
+                (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
+            ] {
+                // SAFETY: This initialized handle is exclusively owned, and each
+                // name is static. Fixed IDs identify the property events.
+                let result = unsafe {
+                    mpv_observe_property(self.client.handle.as_ptr(), id, name.as_ptr(), format)
+                };
+                if result < 0 {
+                    return Err(io::Error::other(format!(
+                        "Could not observe playback state ({result})."
+                    )));
+                }
             }
+            self.properties_observed = true;
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
-        *self.media = Some(media);
-        self.client.load(&uri)
+        let replacing = self.media.is_some();
+        self.client.load(&uri)?;
+        if replacing {
+            *self.pending_media = Some(media);
+        } else {
+            *self.media = Some(media);
+        }
+        Ok(())
     }
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
-        self.client.next_event()
+        let event = self.client.next_event()?;
+        if matches!(
+            &event,
+            Event::EndOfFile | Event::FileEnded | Event::PlaybackError(_)
+        ) {
+            if let Some(media) = self.pending_media.take() {
+                let previous = self.media.take();
+                *self.media = Some(media);
+                drop(previous);
+                return Ok(Event::FileEnded);
+            }
+            self.media.take();
+        }
+        Ok(event)
     }
 
     pub(crate) fn wakeup(&self) -> &OwnedFd {
@@ -480,6 +509,7 @@ impl Drop for WindowContext {
         unsafe {
             ManuallyDrop::drop(&mut self.client);
             ManuallyDrop::drop(&mut self.media);
+            ManuallyDrop::drop(&mut self.pending_media);
         }
     }
 }
@@ -602,6 +632,7 @@ impl Client {
                     property_event(event.reply_userdata, property)
                 }))
             }
+            MPV_EVENT_FILE_LOADED => Ok(Event::FileLoaded),
             MPV_EVENT_END_FILE => {
                 // SAFETY: The pinned API specifies EndFile as the data type
                 // for this event ID. The data shares the event's lifetime.
@@ -612,7 +643,7 @@ impl Client {
                     MPV_END_FILE_REASON_ERROR => {
                         Ok(Event::PlaybackError(mpv_error_message(end.error)))
                     }
-                    _ => Ok(Event::Other),
+                    _ => Ok(Event::FileEnded),
                 }
             }
             _ => Ok(Event::Other),
