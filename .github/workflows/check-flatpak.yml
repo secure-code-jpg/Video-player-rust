@@ -213,4 +213,11 @@ jobs:
                   timeout 25s flatpak run --user "$app_id" || status=$?
                   test "$status" -eq 1
                   grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
+                  kill "$chooser_pid"
+                  wait "$chooser_pid" || true
+                  window="$RUNNER_TEMP/wayland-window.mkv"
+                  printf '%s\n' 'wayland window fixture' > "$window"
+                  start_chooser "$window"
+                  timeout 25s flatpak run --user "$app_id"
+                  grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
                   PROBE

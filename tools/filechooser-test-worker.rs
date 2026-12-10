@@ -3,13 +3,14 @@
 
 mod confinement;
 mod mpv;
+mod window;
 
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
 };
 
-use protocol::Message;
+use protocol::{Incoming, Message, Sender};
 
 fn main() -> io::Result<()> {
     let control = io::stdin();
@@ -34,6 +35,16 @@ fn main() -> io::Result<()> {
             video.read_to_string(&mut selected)?;
             match selected.as_str() {
                 "selected descriptor\n" => eprintln!("VIDEO_PLAYER_SELECTED_DESCRIPTOR"),
+                "wayland window fixture\n" => {
+                    let (launcher, worker) = protocol::control_socket_pair()?;
+                    protocol::send_control(&launcher, Message::Shutdown, None)?;
+                    window::run(&worker)?;
+                    assert!(matches!(
+                        protocol::receive_control(&launcher, Sender::Worker)?,
+                        Some(Incoming::Control(Message::Ready))
+                    ));
+                    eprintln!("VIDEO_PLAYER_WAYLAND_GLOW");
+                }
                 "write isolation fixture\n" => {
                     let result = OpenOptions::new().write(true).open(&descriptor_path);
                     assert!(
