@@ -22,7 +22,7 @@ Results supplied by the application maintainer from the target machine. Test dat
 
 - **T152 — PASS (host/runtime availability).** The host Intel iHD driver initializes and advertises HEVC Main10 and AV1 decode profiles. The Flatpak Intel VA-API runtime extension for runtime 26.08 is installed.
 - **T153 — PASS (sandbox access checks).** From inside `flatpak run --command=sh io.github.secure_code_jpg.VideoPlayer`, `/dev/dri/renderD128` exists and both `test -r` and `test -w` succeeded. The Intel iHD driver is also present in the app runtime at `/usr/lib/x86_64-linux-gnu/dri/intel-vaapi-driver/iHD_drv_video.so`. This verifies device-node access checks and driver-file presence; it does not by itself prove VA-API initialization or hardware decoding by libmpv.
-- **T156 — NOT TESTED by this report.** `vainfo` lists supported profiles; it does not prove that libmpv selected hardware decoding during playback. Confirm `hwdec-current` in the running player and correlate with `intel_gpu_top`.
+- **T156 — INCONCLUSIVE; not complete.** A maintainer-supplied `intel_gpu_top` screenshot shows the player as a GPU client but reports 0.00% Video engine activity and 13.03% Render/3D activity in one sample. Active playback and the `hwdec-current` value are not independently established by the screenshot. Repeat while playing a known HEVC Main10 sample and correlate with the decoder property.
 - **T157 — NOT TESTED.** No evidence yet establishes zero-copy or direct GPU-surface interoperability.
 - **T158 — NOT TESTED by this report.** A working fallback must be demonstrated by forcing/inducing a hardware-decoding failure and confirming playback continues in software mode.
 - **T159 — NOT TESTED.** No comparative codec benchmark supplied.
@@ -48,6 +48,22 @@ Observed results:
 - Intel iHD driver found at `/usr/lib/x86_64-linux-gnu/dri/intel-vaapi-driver/iHD_drv_video.so`.
 
 These checks were run inside the installed Flatpak app sandbox. They verify the sandbox's read/write access checks and the driver library's presence, not successful VA-API device initialization or actual decoder selection.
+
+## GPU monitoring (T156)
+
+Maintainer-supplied screenshot of `intel_gpu_top` on Intel Meteor Lake (Gen12), `/dev/dri/card1`:
+
+| Engine | Busy |
+| --- | --- |
+| Render/3D | 13.03% |
+| Blitter | 0.00% |
+| Video | 0.00% |
+| VideoEnhance | 0.00% |
+| Compute | 0.00% |
+
+The `player` process appears in the GPU client list. The values in the table are device-wide, not per-process percentages. This single sample is consistent with software decoding if the video was actively playing, but does not establish the decoder used, whether playback was active at capture time, or sustained engine utilization. GPU hardware decoding in the player remains unverified.
+
+Earlier maintainer-supplied diagnostics also showed that the standalone Flatpak VaInfo 26.08 utility successfully initialized Intel iHD 26.3.5 and advertised HEVC Main10 and AV1 Profile 0 decoding. A separate host FFmpeg test using VA-API decoded a 1920×1080 HEVC Main10 sample for 20 seconds, outputting 480 frames with zero decode errors and exit code 0. These tests establish host decoding and standalone runtime driver functionality, not the application's actual decoder selection.
 
 ## Reproduction commands
 
