@@ -3,6 +3,8 @@
 mod confinement;
 #[cfg(feature = "native-mpv")]
 mod mpv;
+#[cfg(feature = "native-mpv")]
+mod window;
 
 use std::io;
 
@@ -11,16 +13,16 @@ fn main() -> io::Result<()> {
     protocol::validate_control_socket(&control)?;
     confinement::restrict_file_writes()?;
     #[cfg(feature = "native-mpv")]
-    let mpv = {
-        let media = mpv::Mpv::inherited_video()?;
-        let mut mpv = mpv::Mpv::new()?;
-        if let Some(media) = media {
+    {
+        if let Some(media) = mpv::Mpv::inherited_video()? {
+            let mut mpv = mpv::Mpv::new()?;
             mpv.load(media)?;
+            protocol::send_control(&control, protocol::Message::Ready, None)?;
+            mpv.run(control)
+        } else {
+            window::run(&control)
         }
-        mpv
-    };
-    protocol::send_control(&control, protocol::Message::Ready, None)?;
-    #[cfg(feature = "native-mpv")]
-    mpv.run(control)?;
-    Ok(())
+    }
+    #[cfg(not(feature = "native-mpv"))]
+    protocol::send_control(&control, protocol::Message::Ready, None)
 }
