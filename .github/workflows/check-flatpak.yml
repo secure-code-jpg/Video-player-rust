@@ -74,6 +74,16 @@ jobs:
                   test -x "$RUNNER_TEMP/build/files/bin/launcher"
                   test -x "$RUNNER_TEMP/build/files/bin/player"
                   test -f "$RUNNER_TEMP/build/files/share/metainfo/$app_id.metainfo.xml"
+                  flatpak info --user --show-commit org.freedesktop.Sdk//26.08
+                  flatpak run --user --command=sh org.freedesktop.Sdk//26.08 -eu -c '
+                      for module in libavcodec libavfilter libavformat libavutil libass libplacebo libva egl gl wayland-client wayland-protocols libpulse; do
+                          if version=$(pkg-config --modversion "$module" 2>/dev/null); then
+                              printf "%s %s\n" "$module" "$version"
+                          else
+                              printf "%s unavailable\n" "$module"
+                          fi
+                      done
+                  '
                   flatpak info --user --show-permissions "$app_id" | tee "$RUNNER_TEMP/permissions"
                   python3 - "$RUNNER_TEMP/permissions" <<'PY'
                   import configparser

@@ -24,7 +24,9 @@ def document_uri(bus, source):
     documents.GrantPermissions(
         document_id, "io.github.secure_code_jpg.VideoPlayer", ["read"]
     )
-    return (mount / document_id / source.name).as_uri()
+    assert (mount / document_id / source.name).is_file()
+    # Flatpak binds the app's document view at this path, regardless of the host runtime directory.
+    return (Path("/run/flatpak/doc") / document_id / source.name).as_uri()
 
 
 class FileChooser(dbus.service.Object):
