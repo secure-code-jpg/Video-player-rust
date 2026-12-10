@@ -73,7 +73,12 @@ jobs:
             - name: Test worker isolation in the installed Flatpak
               run: |
                   cd "$RUNNER_TEMP/source"
+                  export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-runtime"
+                  install -d -m0700 "$XDG_RUNTIME_DIR"
+                  unset DISPLAY
+                  export WAYLAND_DISPLAY=wayland-ci
                   dbus-run-session -- bash -euo pipefail <<'PROBE'
+                  dbus-update-activation-environment XDG_RUNTIME_DIR WAYLAND_DISPLAY
                   app_id=io.github.secure_code_jpg.VideoPlayer
                   flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
                   flatpak-builder --user --install --install-deps-from=flathub --arch=x86_64 --disable-rofiles-fuse "$RUNNER_TEMP/build" "flatpak/$app_id.json"
@@ -94,10 +99,6 @@ jobs:
                   assert set(context["sockets"].strip(";").split(";")) == {"wayland", "pulseaudio"}
                   assert context["devices"].strip(";") == "dri"
                   PY
-                  export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-runtime"
-                  install -d -m0700 "$XDG_RUNTIME_DIR"
-                  unset DISPLAY
-                  export WAYLAND_DISPLAY=wayland-ci
                   weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
                   weston_pid=$!
                   python3 -m http.server 47852 --bind 127.0.0.1 --directory "$RUNNER_TEMP/wayland-runtime" > "$RUNNER_TEMP/listener.log" 2>&1 &
