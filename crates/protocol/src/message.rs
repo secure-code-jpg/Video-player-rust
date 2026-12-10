@@ -23,6 +23,18 @@ pub enum SelectionError {
     FileUnavailable,
 }
 
+impl fmt::Display for SelectionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::PortalUnavailable => "The file chooser is unavailable.",
+            Self::InvalidSelection => "Choose a valid local file.",
+            Self::FileUnavailable => "The selected file could not be opened.",
+        })
+    }
+}
+
+impl Error for SelectionError {}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecodeError {
     InvalidLength,
