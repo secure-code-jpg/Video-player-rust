@@ -74,6 +74,11 @@ jobs:
                   test -x "$RUNNER_TEMP/build/files/bin/launcher"
                   test -x "$RUNNER_TEMP/build/files/bin/player"
                   test -f "$RUNNER_TEMP/build/files/share/metainfo/$app_id.metainfo.xml"
+                  ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i color=size=64x64:rate=5 -t 2 -c:v libx265 -x265-params pools=1:frame-threads=1:log-level=error -moov_size 2147483640 "$RUNNER_TEMP/build/files/large-offset.mp4"
+                  fallocate --dig-holes "$RUNNER_TEMP/build/files/large-offset.mp4"
+                  packet_offset=$(ffprobe -v error -select_streams v:0 -show_entries packet=pos -of csv=p=0 "$RUNNER_TEMP/build/files/large-offset.mp4" | sed -n '1p')
+                  test "$packet_offset" -gt 2147483647
+                  cp tools/mpv-large-seek-test.c "$RUNNER_TEMP/build/files/mpv-large-seek-test.c"
                   flatpak build "$RUNNER_TEMP/build" sh -eu -c '
                       export PKG_CONFIG_PATH=/app/lib/pkgconfig
                       pkg-config --modversion mpv libass libplacebo libavcodec libavfilter libavformat libavutil libswresample libswscale
@@ -124,6 +129,8 @@ jobs:
                   C
                       cc /tmp/probe.c -o /tmp/mpv-probe $(pkg-config --cflags --libs mpv)
                       /tmp/mpv-probe
+                      cc -std=c11 -Wall -Wextra -Werror /app/mpv-large-seek-test.c -o /tmp/mpv-large-seek-test $(pkg-config --cflags --libs mpv)
+                      timeout 10s /tmp/mpv-large-seek-test
                   '
                   flatpak info --user --show-commit org.freedesktop.Sdk//26.08
                   flatpak run --user --command=sh org.freedesktop.Sdk//26.08 -eu -c '
