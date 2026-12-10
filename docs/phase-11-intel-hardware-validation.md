@@ -22,7 +22,7 @@ Results supplied by the application maintainer from the target machine. Test dat
 
 - **T152 — PASS (host/runtime availability).** The host Intel iHD driver initializes and advertises HEVC Main10 and AV1 decode profiles. The Flatpak Intel VA-API runtime extension for runtime 26.08 is installed.
 - **T153 — PASS (sandbox access checks).** From inside `flatpak run --command=sh io.github.secure_code_jpg.VideoPlayer`, `/dev/dri/renderD128` exists and both `test -r` and `test -w` succeeded. The Intel iHD driver is also present in the app runtime at `/usr/lib/x86_64-linux-gnu/dri/intel-vaapi-driver/iHD_drv_video.so`. This verifies device-node access checks and driver-file presence; it does not by itself prove VA-API initialization or hardware decoding by libmpv.
-- **T156 — INCONCLUSIVE; not complete.** Initial screenshot and subsequent 8.566-second `intel_gpu_top` screen recording show the player as a GPU client. All eight sampled frames of the recording show 0.00% Video engine activity. This suggests software decoding if playback was active, but the player window, playback state and `hwdec-current` are not visible in the recording. Confirm decoder selection before marking complete.
+- **T156 — Hardware decoding not demonstrated; not complete.** The maintainer confirmed active playback throughout the 8.566-second recording. All eight sampled readings show 0.00% Video engine activity. Two complete follow-up JSON samples also show 0.00% Video activity for the `player` client and the entire device. These observations strongly suggest software decoding; the actual `hwdec-current` property and the reason for fallback remain unverified.
 - **T157 — NOT TESTED.** No evidence yet establishes zero-copy or direct GPU-surface interoperability.
 - **T158 — NOT TESTED by this report.** A working fallback must be demonstrated by forcing/inducing a hardware-decoding failure and confirming playback continues in software mode.
 - **T159 — NOT TESTED.** No comparative codec benchmark supplied.
@@ -82,7 +82,20 @@ Maintainer-supplied 8.566-second recording of `intel_gpu_top`, sampled at approx
 
 Arithmetic mean of the eight displayed Render/3D readings: 22.07%. Range: 18.07–26.48%. Video engine activity is 0.00% in every sampled frame. These are sampled display readings, not a continuous time-weighted benchmark. Recording/compositor activity may contribute to the Render/3D measurements.
 
-If media was actively playing throughout, this is strong evidence consistent with software decoding. Direct confirmation of `hwdec-current` and playback state is still needed. T156 remains unchecked; the root cause of any software fallback has not been established.
+The maintainer subsequently confirmed that the movie was actively playing throughout the recording. This strengthens the evidence for software decoding. Direct confirmation of `hwdec-current` is still needed. T156 remains unchecked; the root cause has not been established.
+
+### Follow-up per-client JSON monitoring
+
+The maintainer supplied a partial `intel_gpu_top` JSON log with two complete samples and an incomplete preceding sample. Only the two complete samples are tabulated below. The client is `player`, PID 3688.
+
+| Sample | Duration (ms) | Device Render/3D (%) | Player Render/3D (%) | Device Video (%) | Player Video (%) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1020.540677 | 9.263891 | 7.396054 | 0.000000 | 0.000000 |
+| 2 | 1018.473198 | 0.778811 | 0.127433 | 0.000000 | 0.000000 |
+
+Both complete samples report zero Video utilization for the player and device. The pasted log is incomplete and does not establish the playback state during these specific intervals. The preceding recording was confirmed to show active playback. Together these observations support investigating software fallback. They do not identify the active libmpv decoder or establish zero-copy interoperability.
+
+The current source requests `hwdec=vaapi` and observes `hwdec-current`, displaying a Software decoding indicator when the reported value is `no`. Next step: check that indicator and capture decoder selection and initialization diagnostics without weakening confinement.
 
 ## Reproduction commands
 
