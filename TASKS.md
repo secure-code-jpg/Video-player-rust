@@ -302,49 +302,57 @@ Use a maximum application IPC message size of 256 bytes initially. Media content
 
 ## **Phase 7 — Secure file selection and URL handling**
 
-- [ ] **T093.** Implement a minimal proxy for `org.freedesktop.portal.FileChooser`.
+- [x] **T093.** Implement a minimal proxy for `org.freedesktop.portal.FileChooser`.
 
-- [ ] **T094.** Implement the portal `OpenFile` method.
+- [x] **T094.** Implement the portal `OpenFile` method.
 
-- [ ] **T095.** Implement race-safe subscription to `Request::Response` before sending the request.
+- [x] **T095.** Implement race-safe subscription to `Request::Response` before sending the request.
 
-- [ ] **T096.** Configure single-file selection.
+- [x] **T096.** Configure single-file selection.
 
-- [ ] **T097.** Disable directory selection.
+- [x] **T097.** Disable directory selection.
 
-- [ ] **T098.** Explicitly request non-writable access.
+- [x] **T098.** Explicitly request non-writable access.
 
-- [ ] **T099.** Configure MP4 and MKV file filters.
+- [x] **T099.** Configure MP4 and MKV file filters.
 
-- [ ] **T100.** Configure separate SRT, ASS and SSA subtitle filters.
+- [x] **T100.** Configure separate SRT, ASS and SSA subtitle filters.
 
-- [ ] **T101.** Prevent simultaneous or repeated chooser requests.
+- [x] **T101.** Prevent simultaneous or repeated chooser requests.
 
-- [ ] **T102.** Handle user cancellation without interrupting current playback.
+- [x] **T102.** Handle user cancellation without interrupting current playback.
 
-- [ ] **T103.** Handle portal errors using fixed, understandable messages.
+- [x] **T103.** Handle portal errors using fixed, understandable messages.
 
-- [ ] **T104.** Implement URI parsing with `url::Url`.
+- [x] **T104.** Implement URI parsing with `url::Url`.
 
-- [ ] **T105.** Accept only the `file` scheme.
+- [x] **T105.** Accept only the `file` scheme.
 
-- [ ] **T106.** Reject remote hosts, credentials, query parameters, fragments and invalid URI forms.
+- [x] **T106.** Reject remote hosts, credentials, query parameters, fragments and invalid URI forms.
 
-- [ ] **T107.** Reject relative paths and invalid decoded path values.
+- [x] **T107.** Reject relative paths and invalid decoded path values.
 
-- [ ] **T108.** Use the library's file-path conversion functionality instead of manual percent decoding.
+- [x] **T108.** Use the library's file-path conversion functionality instead of manual percent decoding.
 
-- [ ] **T109.** Open the selected path with read-only, close-on-exec semantics. Reject non-regular files and avoid blocking on special files.
+- [x] **T109.** Open the selected path with read-only, close-on-exec semantics. Reject non-regular files and avoid blocking on special files.
 
-- [ ] **T110.** Validate the opened descriptor rather than relying on a separate pre-open metadata check.
+- [x] **T110.** Validate the opened descriptor rather than relying on a separate pre-open metadata check.
 
-- [ ] **T111.** Transfer the descriptor to the worker without exposing the original path.
+- [ ] **T111.** Transfer the descriptor to the worker without exposing the original path. The private D-Bus Spawn test verifies the fixed video descriptor slot and executable arguments. Receipt in the installed Flatpak worker is pending.
 
 - [ ] **T112.** Verify that the worker cannot reopen the media with write access through `/proc/self/fd` or another available mechanism. Add and test filesystem write confinement if necessary; a read-only descriptor alone is not sufficient proof of write isolation.
 
-- [ ] **T113.** Test filenames containing spaces, Unicode, percent encoding, unusual characters, long names and encoded separators.
+- [x] **T113.** Test filenames containing spaces, Unicode, percent encoding, unusual characters, long names and encoded separators.
 
-- [ ] **T114.** Test document-portal paths, symbolic links, FIFOs, directories and inaccessible files.
+- [ ] **T114.** Test document-portal paths, symbolic links, FIFOs, directories and inaccessible files. Native tests cover document-portal URI conversion and rejection of symlinks, FIFOs, directories and inaccessible files. Opening through the mounted document portal is pending.
+
+### Phase 7 verification
+
+Rust 1.100.1 passed workspace tests, Clippy and formatting. Run the separate D-Bus checks with `dbus-run-session -- cargo test -p launcher --locked -- --ignored`. These checks exercise an immediate portal response, cancellation, malformed results, portal failure and descriptor marshalling. Native IPC tests cover duplicate-request suppression and worker continuity after cancellation.
+
+The chooser explicitly sends `writable=false`. The upstream FileChooser frontend may drop that option before forwarding to its backend. The launcher independently opens the selection read-only, sets close-on-exec and validates the opened descriptor. Linux write confinement remains a separate installed-Flatpak check in T112.
+
+The Cloud workspace lacks the document portal's FUSE mount. Bubblewrap fails when setting up its UID map because the filesystem is read-only. Complete the installed Flatpak checks before moving on to libmpv.
 
 ### **URL policy**
 

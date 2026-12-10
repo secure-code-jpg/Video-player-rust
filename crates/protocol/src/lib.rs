@@ -20,6 +20,9 @@ const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// The only inherited descriptor used for worker IPC.
 pub const CONTROL_FD: u32 = 0;
 
+/// The optional read-only video descriptor inherited at worker startup.
+pub const VIDEO_FD: u32 = 10;
+
 /// Create connected, unnamed Unix sockets that preserve packet boundaries.
 pub fn control_socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     let (launcher, worker) = socketpair(
