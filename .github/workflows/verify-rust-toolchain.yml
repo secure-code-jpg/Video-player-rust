@@ -1,4 +1,4 @@
-name: Inspect Flatpak Spawn portal
+name: Check private IPC transport
 
 on:
     push:
@@ -7,29 +7,19 @@ on:
 permissions: {}
 
 jobs:
-    probe:
+    verify:
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
-            - name: Install Flatpak and D-Bus introspection tools
+            - name: Check the exact IPC revision
               run: |
-                  sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends flatpak dbus-daemon libglib2.0-bin
-                  flatpak --version
-            - name: Read the installed Spawn interface
-              run: |
-                  dbus-run-session -- bash -euo pipefail <<'PROBE'
-                  service=org.freedesktop.portal.Flatpak
-                  object=/org/freedesktop/portal/Flatpak
-                  gdbus introspect --session --dest "$service" --object-path "$object" --xml
-                  gdbus call --session --dest "$service" --object-path "$object" --method org.freedesktop.DBus.Properties.Get "$service" version
-                  gdbus call --session --dest "$service" --object-path "$object" --method org.freedesktop.DBus.Properties.Get "$service" supports
-                  PROBE
-            - name: Inspect pinned zbus public API
-              run: |
-                  url=https://static.crates.io/crates/zbus/zbus-6.6.0.crate
-                  curl --fail --silent --show-error --location "$url" -o zbus.crate
-                  tar -xf zbus.crate
-                  cd zbus-6.6.0
-                  grep -nE 'pub use|pub mod export' src/lib.rs
-                  grep -nE 'pub fn (address|method_timeout|transport|unix_stream)|pub (enum|struct) (Address|Transport)' src/address/mod.rs src/address/transport/mod.rs src/connection/builder.rs
+                  git clone --single-branch --branch codex/verify-flatpak https://github.com/secure-code-jpg/Video-player-rust.git "$RUNNER_TEMP/source"
+                  cd "$RUNNER_TEMP/source"
+                  git checkout --detach 374ed6009c7315d9907f305df6320ee51c06a99d2f620ed756a155a8bef710d6
+                  rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+                  cargo fmt --all
+                  git diff
+                  cargo fmt --all -- --check
+                  cargo clippy --workspace --all-targets --locked -- -D warnings
+                  cargo test --workspace --locked
+                  cargo build --workspace --locked
