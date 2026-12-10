@@ -467,15 +467,15 @@ GitHub+1
 
 - [x] **T138.** Prevent Rust panics from crossing the C ABI boundary.
 
-- [ ] **T139.** Handle MPV error codes without exposing arbitrary native error text to the trusted launcher.
+- [x] **T139.** Handle MPV error codes without exposing arbitrary native error text to the trusted launcher.
 
-- [ ] **T140.** Implement media loading through an application-generated descriptor URI such as `fdclose://10`. Define descriptor ownership transfer precisely and ensure each transferred descriptor is consumed only once.
+- [x] **T140.** Implement media loading through an application-generated descriptor URI such as `fdclose://10`. Define descriptor ownership transfer precisely and ensure each transferred descriptor is consumed only once.
 
-- [ ] **T141.** Test seeking on descriptor-backed media and verify large-file support.
+- [x] **T141.** Test seeking on descriptor-backed media and verify large-file support. The packaged libmpv seek probe checked the playback position after seeking to 1.4 seconds in an MP4 whose video packets start beyond 2 GiB.
 
-- [ ] **T142.** Implement orderly MPV shutdown.
+- [x] **T142.** Implement orderly MPV shutdown.
 
-- [ ] **T143.** Test repeated initialisation, playback failure and destruction.
+- [x] **T143.** Test repeated initialisation, playback failure and destruction.
 
 MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfers responsibility for closing the descriptor, which must be handled carefully to avoid double-close or descriptor reuse vulnerabilities.&#x20;
 
@@ -490,6 +490,8 @@ The installed libmpv 0.42.0 headers report client API 2.6. A C compile check mat
 In the pinned build, MPV compiles out `load-scripts` when Lua, JavaScript and C plugins are disabled. The `osc` and `ytdl` options require Lua and are also compiled out. The worker applies the remaining listed options and treats rejection as a startup failure. [MPV option definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/options/options.c)
 
 The worker blocks on the private control socket and a nonblocking Linux event counter. The libmpv callback only signals the counter. Rust catches callback panics and unregisters the callback before releasing its state. The idle-state property and stop command use fixed typed wrappers. The installed fixture verified startup, launcher disconnect and explicit control shutdown. [Event-loop verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48581888201)
+
+The launcher supplies the optional media descriptor at worker startup. The worker opens one read-only file from that slot and builds an `fd://` URI from the owned descriptor. The libmpv client holds access to the descriptor until teardown, then Rust closes the file. The worker forces the FFmpeg demuxer with an initial MOV/Matroska format whitelist. Playback currently uses null audio and video outputs pending the rendering and audio phases. The installed fixture decoded a HEVC clip to completion, rejected malformed media with a numeric error, and verified shutdown and repeated client initialization. [Descriptor playback verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48624241966)
 
 ### **MPV security configuration**
 
