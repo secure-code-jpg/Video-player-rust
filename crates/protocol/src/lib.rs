@@ -1,6 +1,9 @@
 //! Private transport shared by the launcher and player.
 #![forbid(unsafe_code)]
 
+mod message;
+pub use message::{DecodeError, Message, SelectionError};
+
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
