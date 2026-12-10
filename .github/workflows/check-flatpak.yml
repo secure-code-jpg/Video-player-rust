@@ -93,7 +93,18 @@ jobs:
                       done
                       test ! -x /app/bin/mpv
                       cat > /tmp/probe.c <<"C"
+                  #include <stddef.h>
                   #include <mpv/client.h>
+                  _Static_assert(sizeof(mpv_event) == 24 && _Alignof(mpv_event) == 8, "event layout");
+                  _Static_assert(offsetof(mpv_event, event_id) == 0 && offsetof(mpv_event, error) == 4 &&
+                                 offsetof(mpv_event, reply_userdata) == 8 && offsetof(mpv_event, data) == 16,
+                                 "event field offsets");
+                  _Static_assert(MPV_EVENT_NONE == 0 && MPV_EVENT_SHUTDOWN == 1 && MPV_FORMAT_FLAG == 3,
+                                 "event and property constants");
+                  _Static_assert(_Generic(&mpv_wait_event, mpv_event *(*)(mpv_handle *, double): 1, default: 0), "event signature");
+                  _Static_assert(_Generic(&mpv_set_wakeup_callback, void (*)(mpv_handle *, void (*)(void *), void *): 1, default: 0), "callback signature");
+                  _Static_assert(_Generic(&mpv_command, int (*)(mpv_handle *, const char **): 1, default: 0), "command signature");
+                  _Static_assert(_Generic(&mpv_get_property, int (*)(mpv_handle *, const char *, mpv_format, void *): 1, default: 0), "property signature");
                   _Static_assert(MPV_CLIENT_API_VERSION == ((2UL << 16) | 6UL), "API version");
                   _Static_assert(_Generic(&mpv_client_api_version, unsigned long (*)(void): 1, default: 0), "version signature");
                   _Static_assert(_Generic(&mpv_create, mpv_handle *(*)(void): 1, default: 0), "create signature");

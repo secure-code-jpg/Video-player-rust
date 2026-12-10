@@ -7,17 +7,16 @@ mod mpv;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
-    time::{Duration, Instant},
 };
 
-use protocol::{Message, Sender};
+use protocol::Message;
 
 fn main() -> io::Result<()> {
     let control = io::stdin();
     protocol::validate_control_socket(&control)?;
     confinement::restrict_file_writes()?;
     drop(mpv::Mpv::new()?);
-    let _mpv = mpv::Mpv::new()?;
+    let mpv = mpv::Mpv::new()?;
     protocol::send_control(&control, Message::Ready, None)?;
     let descriptor_path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
     match File::open(&descriptor_path) {
@@ -41,24 +40,15 @@ fn main() -> io::Result<()> {
                 }
                 _ => return Err(io::Error::other("Unexpected descriptor contents")),
             }
+            let (launcher, worker) = protocol::control_socket_pair()?;
+            protocol::send_control(&launcher, Message::Shutdown, None)?;
+            mpv.run(worker)?;
+            eprintln!("VIDEO_PLAYER_EVENT_LOOP_SHUTDOWN");
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             protocol::send_control(&control, Message::RequestOpenVideo, None)?;
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                match protocol::receive_control(&control, Sender::Launcher) {
-                    Ok(None) => return Ok(()),
-                    Err(error)
-                        if error.kind() == io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline => {}
-                    other => {
-                        return Err(io::Error::other(format!(
-                            "Unexpected selection reply: {other:?}"
-                        )));
-                    }
-                }
-            }
+            mpv.run(&control)
         }
         Err(error) => Err(error),
     }
