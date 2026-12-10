@@ -3,5 +3,7 @@
 use std::io;
 
 fn main() -> io::Result<()> {
-    protocol::validate_control_socket(io::stdin())
+    let control = io::stdin();
+    protocol::validate_control_socket(&control)?;
+    protocol::send_control(&control, protocol::Message::Ready, None)
 }

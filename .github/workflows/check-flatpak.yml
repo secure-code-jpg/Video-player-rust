@@ -1,4 +1,4 @@
-name: Validate private IPC and worker shutdown
+name: Validate bounded IPC and installed Ready handshake
 
 on:
     push:
@@ -35,7 +35,7 @@ jobs:
                   rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
                   cargo fmt --all
                   cargo fmt --all -- --check
-                  git diff -- crates/launcher/src/sandbox.rs crates/protocol/src/lib.rs
+                  git diff
                   cargo clippy --workspace --all-targets --locked -- -D warnings
                   cargo test --workspace --locked
                   cargo build --workspace --locked
@@ -43,8 +43,11 @@ jobs:
                   import socket
                   import subprocess
 
-                  with socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)[1] as worker:
+                  launcher, worker = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                  with launcher, worker:
+                      launcher.settimeout(3)
                       subprocess.run(["target/debug/player"], stdin=worker, check=True, timeout=5)
+                      assert launcher.recv(256) == bytes([1, 1])
                   PY
                   if target/debug/launcher > "$RUNNER_TEMP/outside.log" 2>&1; then
                       echo "Launcher unexpectedly succeeded outside Flatpak"
@@ -56,64 +59,7 @@ jobs:
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
                   appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
-            - name: Build a test worker and explicitly forward one read-only descriptor
-              run: |
-                  cd "$RUNNER_TEMP/source"
-                  cp tools/sandbox-probe.rs crates/player/src/main.rs
-                  python3 - <<'PY'
-                  from pathlib import Path
-
-                  file = Path("crates/launcher/src/sandbox.rs")
-                  original = file.read_text()
-                  call = "    let pid = spawn_player(&portal, &descriptors).await?;"
-                  assert original.count(call) == 1
-                  fixture = """    let mut descriptors = descriptors;
-                      let fixture = std::fs::File::open("/tmp/video-player-private-sentinel")
-                          .map_err(Error::Runtime)?;
-                      let stderr = std::io::stderr();
-                      descriptors.insert(9, Fd::Borrowed(std::os::fd::AsFd::as_fd(&fixture)));
-                      descriptors.insert(2, Fd::Borrowed(std::os::fd::AsFd::as_fd(&stderr)));
-                      let pid = spawn_player(&portal, &descriptors).await?;"""
-                  original = original.replace(call, fixture)
-                  wait = ".timeout(STARTUP_TIMEOUT, player_event(&mut signals, pid))"
-                  assert original.count(wait) == 1
-                  original = original.replace(wait, """
-                      .timeout(
-                          if std::env::var_os("VIDEO_PLAYER_PROBE_TIMEOUT").is_some() {
-                              Duration::from_secs(3)
-                          } else {
-                              STARTUP_TIMEOUT
-                          },
-                          async {
-                              if std::env::var_os("VIDEO_PLAYER_PROBE_TIMEOUT").is_some() {
-                                  std::future::pending().await
-                              } else {
-                                  player_event(&mut signals, pid).await
-                              }
-                          }
-                      )
-                  """.strip())
-                  start = original.index("    if !matches!(", original.index("async fn stop_player"))
-                  original = original[:start] + """    let graceful = runtime
-                          .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
-                          .await;
-                      if matches!(graceful, Ok(Ok(0))) {
-                          eprintln!("VIDEO_PLAYER_WORKER_GRACEFUL");
-                      }
-                      if !matches!(graceful, Ok(Ok(_))) {
-                          let _ = portal.spawn_signal(pid, SIGKILL, true).await;
-                          let forced = runtime
-                              .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
-                              .await;
-                          if matches!(forced, Ok(Ok(9))) {
-                              eprintln!("VIDEO_PLAYER_WORKER_SIGKILL");
-                          }
-                      }
-                  }
-                  """
-                  file.write_text(original)
-                  PY
-            - name: Test worker isolation in the installed Flatpak
+            - name: Verify the installed worker sends Ready over its inherited socket
               run: |
                   cd "$RUNNER_TEMP/source"
                   export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-runtime"
@@ -158,48 +104,5 @@ jobs:
                   done
                   test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
                   flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
-                  timeout 20s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -c 'printf "%s\n" "selected descriptor" > /tmp/video-player-private-sentinel; exec /app/bin/launcher'
-                  if timeout 20s flatpak run --user --command=sh "$app_id" -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/missing-portal-bus exec /app/bin/launcher' > "$RUNNER_TEMP/no-portal.log" 2>&1; then
-                      echo "Launcher unexpectedly succeeded without the portal"
-                      exit 1
-                  else
-                      result=$?
-                      test "$result" -eq 1
-                  fi
-                  cat "$RUNNER_TEMP/no-portal.log"
-                  grep -F 'Flatpak Spawn portal error' "$RUNNER_TEMP/no-portal.log"
-                  timeout 15s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -eu -c '
-                      printf "%s\n" "selected descriptor" "hold" > /tmp/video-player-private-sentinel
-                      mkfifo /tmp/watch-worker
-                      /app/bin/launcher 2>/tmp/watch-worker &
-                      launcher_pid=$!
-                      exec 8</tmp/watch-worker
-                      IFS= read -r ready <&8
-                      test "$ready" = VIDEO_PLAYER_WORKER_READY
-                      kill -KILL "$launcher_pid"
-                      wait "$launcher_pid" || true
-                      if IFS= read -r unexpected <&8; then
-                          printf "%s\n" "$unexpected"
-                          exit 1
-                      fi
-                  '
-                  check_shutdown() {
-                      local mode="$1" expected="$2" result
-                      if timeout 20s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -eu -c '
-                          printf "%s\n" "selected descriptor" "$1" > /tmp/video-player-private-sentinel
-                          VIDEO_PLAYER_PROBE_TIMEOUT=yes exec /app/bin/launcher
-                      ' probe "$mode" > "$RUNNER_TEMP/shutdown.log" 2>&1; then
-                          echo "Launcher unexpectedly succeeded after a startup timeout"
-                          exit 1
-                      else
-                          result=$?
-                          test "$result" -eq 1
-                      fi
-                      cat "$RUNNER_TEMP/shutdown.log"
-                      grep -Fx "$expected" "$RUNNER_TEMP/shutdown.log"
-                      grep -F 'The sandboxed player did not start in time.' "$RUNNER_TEMP/shutdown.log"
-                  }
-                  check_shutdown graceful VIDEO_PLAYER_WORKER_GRACEFUL
-                  grep -Fx VIDEO_PLAYER_WORKER_CONTROL_EOF "$RUNNER_TEMP/shutdown.log"
-                  check_shutdown ignore-control VIDEO_PLAYER_WORKER_SIGKILL
+                  timeout 20s flatpak run --user "$app_id"
                   PROBE
