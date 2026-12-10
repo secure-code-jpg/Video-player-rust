@@ -1893,6 +1893,7 @@ dependencies = [
  "eframe",
  "landlock",
  "protocol",
+ "raw-window-handle",
  "rustix 1.1.6",
 ]
 
