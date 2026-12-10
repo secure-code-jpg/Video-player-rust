@@ -70,7 +70,44 @@ jobs:
                       ]);
                       spawn_player(&portal, &descriptors).await?
                   };"""
-                  file.write_text(original.replace(call, fixture))
+                  original = original.replace(call, fixture)
+                  wait = ".timeout(STARTUP_TIMEOUT, player_event(&mut signals, pid))"
+                  assert original.count(wait) == 1
+                  original = original.replace(wait, """
+                      .timeout(
+                          if std::env::var_os("VIDEO_PLAYER_PROBE_TIMEOUT").is_some() {
+                              Duration::from_secs(3)
+                          } else {
+                              STARTUP_TIMEOUT
+                          },
+                          async {
+                              if std::env::var_os("VIDEO_PLAYER_PROBE_TIMEOUT").is_some() {
+                                  std::future::pending().await
+                              } else {
+                                  player_event(&mut signals, pid).await
+                              }
+                          }
+                      )
+                  """.strip())
+                  start = original.index("    if !matches!(", original.index("async fn stop_player"))
+                  original = original[:start] + """    let graceful = runtime
+                          .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+                          .await;
+                      if matches!(graceful, Ok(Ok(15))) {
+                          eprintln!("VIDEO_PLAYER_WORKER_SIGTERM");
+                      }
+                      if !matches!(graceful, Ok(Ok(_))) {
+                          let _ = portal.spawn_signal(pid, SIGKILL, true).await;
+                          let forced = runtime
+                              .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+                              .await;
+                          if matches!(forced, Ok(Ok(9))) {
+                              eprintln!("VIDEO_PLAYER_WORKER_SIGKILL");
+                          }
+                      }
+                  }
+                  """
+                  file.write_text(original)
                   PY
             - name: Test worker isolation in the installed Flatpak
               run: |
@@ -142,4 +179,22 @@ jobs:
                           exit 1
                       fi
                   '
+                  check_shutdown() {
+                      local mode="$1" expected="$2" result
+                      if timeout 20s flatpak run --user --env=VIDEO_PLAYER_PRIVATE_SENTINEL=yes --command=sh "$app_id" -eu -c '
+                          printf "%s\n" "selected descriptor" "$1" > /tmp/video-player-private-sentinel
+                          VIDEO_PLAYER_PROBE_TIMEOUT=yes exec /app/bin/launcher
+                      ' probe "$mode" > "$RUNNER_TEMP/shutdown.log" 2>&1; then
+                          echo "Launcher unexpectedly succeeded after a startup timeout"
+                          exit 1
+                      else
+                          result=$?
+                          test "$result" -eq 1
+                      fi
+                      cat "$RUNNER_TEMP/shutdown.log"
+                      grep -Fx "$expected" "$RUNNER_TEMP/shutdown.log"
+                      grep -F 'The sandboxed player did not start in time.' "$RUNNER_TEMP/shutdown.log"
+                  }
+                  check_shutdown hold VIDEO_PLAYER_WORKER_SIGTERM
+                  check_shutdown ignore-term VIDEO_PLAYER_WORKER_SIGKILL
                   PROBE

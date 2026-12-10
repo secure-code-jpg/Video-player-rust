@@ -5,17 +5,19 @@ use std::{
     net::{SocketAddr, TcpStream},
     os::{
         linux::net::SocketAddrExt,
-        unix::net::{SocketAddr as UnixAddress, UnixStream},
+        unix::{net::{SocketAddr as UnixAddress, UnixStream}, process::CommandExt},
     },
     path::PathBuf,
+    process::Command,
     time::Duration,
 };
 
 fn main() -> io::Result<()> {
     let selected = fs::read("/proc/self/fd/9")?;
     let hold = selected == b"selected descriptor\nhold\n";
+    let ignore_term = selected == b"selected descriptor\nignore-term\n";
     assert!(
-        hold || selected == b"selected descriptor\n",
+        hold || ignore_term || selected == b"selected descriptor\n",
         "the explicitly forwarded descriptor was not readable",
     );
     assert!(
@@ -43,6 +45,11 @@ fn main() -> io::Result<()> {
         TcpStream::connect_timeout(&host_listener, Duration::from_secs(1)).is_err(),
         "the child could connect to the parent network namespace",
     );
+    if ignore_term {
+        return Err(Command::new("/usr/bin/sh")
+            .args(["-c", "trap '' TERM; exec /usr/bin/sleep 60"])
+            .exec());
+    }
     if hold {
         eprintln!("VIDEO_PLAYER_WORKER_READY");
         std::thread::sleep(Duration::from_secs(60));
