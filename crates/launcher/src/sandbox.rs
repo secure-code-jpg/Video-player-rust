@@ -216,7 +216,24 @@ async fn supervise_worker(
         return Ok(WorkerOutcome::Exited(status));
     }
 
-    confirm_worker_ready(&control)?;
+    match confirm_worker_ready(&control) {
+        Ok(()) => {}
+        Err(Error::MissingReady) => {
+            // The socket can close before the portal delivers SpawnExited.
+            match runtime
+                .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
+                .await
+            {
+                Ok(status) => {
+                    return Ok(WorkerOutcome::Exited(
+                        exit_result(status?).and(Err(Error::MissingReady)),
+                    ));
+                }
+                Err(_) => return Err(Error::MissingReady),
+            }
+        }
+        Err(error) => return Err(error),
+    }
     let control = AsyncIo::new(runtime, File::from(control)).map_err(Error::ControlSocket)?;
     let mut exit = pin!(wait_for_exit(signals, pid));
     let mut requests = pin!(serve_requests(&control, runtime, async |kind| {
