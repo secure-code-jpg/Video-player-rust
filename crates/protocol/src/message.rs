@@ -15,6 +15,7 @@ pub enum Message {
     Shutdown,
     Closing,
     WorkerError(String),
+    VideoDescriptor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,6 +77,7 @@ impl Message {
             Self::Shutdown => 7,
             Self::Closing => 8,
             Self::WorkerError(_) => 9,
+            Self::VideoDescriptor => 10,
         };
         buffer.clear();
         buffer.extend_from_slice(&[VERSION, opcode]);
@@ -129,7 +131,8 @@ impl Message {
                 let message = std::str::from_utf8(payload).map_err(|_| DecodeError::InvalidUtf8)?;
                 Ok(Self::WorkerError(message.to_owned()))
             }
-            (1..=9, _) => Err(DecodeError::InvalidLength),
+            (10, []) => Ok(Self::VideoDescriptor),
+            (1..=10, _) => Err(DecodeError::InvalidLength),
             (opcode, _) => Err(DecodeError::UnknownOpcode(opcode)),
         }
     }
@@ -153,6 +156,7 @@ mod tests {
             Message::Shutdown,
             Message::Closing,
             Message::WorkerError("libmpv initialization failed".to_owned()),
+            Message::VideoDescriptor,
         ];
         let mut buffer = Vec::new();
         for message in messages {
@@ -180,7 +184,7 @@ mod tests {
             Message::decode(&[2, 1]),
             Err(DecodeError::UnsupportedVersion(2))
         );
-        assert_eq!(Message::decode(&[1, 10]), Err(DecodeError::UnknownOpcode(10)));
+        assert_eq!(Message::decode(&[1, 11]), Err(DecodeError::UnknownOpcode(11)));
         assert_eq!(Message::decode(&[1, 9]), Err(DecodeError::InvalidLength));
         assert_eq!(Message::decode(&[1, 9, 0xff]), Err(DecodeError::InvalidUtf8));
         assert_eq!(
