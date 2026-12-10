@@ -20,7 +20,7 @@ jobs:
                   sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
                   sudo apt-get update
                   sudo apt-get build-dep -y flatpak
-                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston meson ninja-build python3-dbus python3-gi xdg-desktop-portal
+                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston meson ninja-build python3-dbus python3-gi xdg-desktop-portal ffmpeg
                   git clone --depth 1 --branch 1.18.6 --recurse-submodules --shallow-submodules https://github.com/flatpak/flatpak.git "$RUNNER_TEMP/flatpak"
                   cd "$RUNNER_TEMP/flatpak"
                   test "$(git rev-parse HEAD)" = 7a986ba376d9e2fd8857b0afcdf5d171ef733b1f
@@ -184,5 +184,21 @@ jobs:
                   printf "%s\n" "selected descriptor" > "$fixture"
                   start_chooser "$fixture"
                   timeout 25s flatpak run --user "$app_id"
+                  grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
+                  kill "$chooser_pid"
+                  wait "$chooser_pid" || true
+                  clip="$RUNNER_TEMP/descriptor-video.mkv"
+                  ffmpeg -hide_banner -loglevel error -f lavfi -i color=size=64x64:rate=5 -t 1 -c:v libx265 -x265-params pools=1:frame-threads=1:log-level=error "$clip"
+                  start_chooser "$clip"
+                  timeout 25s flatpak run --user "$app_id"
+                  grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
+                  kill "$chooser_pid"
+                  wait "$chooser_pid" || true
+                  bad="$RUNNER_TEMP/invalid-video.mkv"
+                  head -c 1024 /dev/zero > "$bad"
+                  start_chooser "$bad"
+                  status=0
+                  timeout 25s flatpak run --user "$app_id" || status=$?
+                  test "$status" -eq 1
                   grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
                   PROBE

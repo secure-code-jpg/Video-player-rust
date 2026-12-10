@@ -15,9 +15,18 @@ fn main() -> io::Result<()> {
     let control = io::stdin();
     protocol::validate_control_socket(&control)?;
     confinement::restrict_file_writes()?;
+    let media = mpv::Mpv::inherited_video()?;
     drop(mpv::Mpv::new()?);
-    let mpv = mpv::Mpv::new()?;
+    let mut mpv = mpv::Mpv::new()?;
     protocol::send_control(&control, Message::Ready, None)?;
+    if let Some(media) = media
+        && media.metadata()?.len() > 64
+    {
+        mpv.load(media)?;
+        mpv.run(&control)?;
+        eprintln!("VIDEO_PLAYER_DESCRIPTOR_PLAYBACK");
+        return Ok(());
+    }
     let descriptor_path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
     match File::open(&descriptor_path) {
         Ok(mut video) => {
