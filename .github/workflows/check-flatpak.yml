@@ -83,6 +83,14 @@ jobs:
                       for library in ass placebo avcodec avfilter avformat avutil swresample swscale; do
                           grep -E "lib${library}\.so[^ ]* => /app/lib/" /tmp/mpv-deps
                       done
+                      for library in mpv ass placebo avcodec avfilter avformat avutil swresample swscale; do
+                          printf "%s\n" "Inspecting ELF hardening for lib${library}.so"
+                          readelf -W -l "/app/lib/lib${library}.so" > /tmp/library-segments
+                          grep -F GNU_RELRO /tmp/library-segments
+                          grep -E "GNU_STACK.* RW " /tmp/library-segments
+                          readelf -d "/app/lib/lib${library}.so" > /tmp/library-dynamic
+                          grep -E "BIND_NOW|FLAGS_1.*NOW" /tmp/library-dynamic
+                      done
                       test ! -x /app/bin/mpv
                       cat > /tmp/probe.c <<"C"
                   #include <mpv/client.h>
