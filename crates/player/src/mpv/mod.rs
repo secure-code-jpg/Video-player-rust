@@ -2,10 +2,16 @@
 
 mod ffi;
 
-use std::io;
+use std::{io, os::fd::AsFd};
+
+use protocol::{Incoming, Message, Sender};
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    io::Errno,
+};
 
 pub(crate) struct Mpv {
-    _client: ffi::Client,
+    client: ffi::Client,
 }
 
 impl Mpv {
@@ -26,6 +32,61 @@ impl Mpv {
             client.set_startup_option(name, value)?;
         }
         client.initialize()?;
-        Ok(Self { _client: client })
+        Ok(Self { client })
+    }
+
+    /// Wait for launcher shutdown or native events without a polling timer.
+    pub(crate) fn run(mut self, control: impl AsFd) -> io::Result<()> {
+        loop {
+            let mut descriptors = [
+                PollFd::new(&control, PollFlags::IN),
+                PollFd::new(self.client.wakeup(), PollFlags::IN),
+            ];
+            match poll(&mut descriptors, None) {
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let control_events = descriptors[0].revents();
+            let native_events = descriptors[1].revents();
+            if control_events.intersects(PollFlags::ERR | PollFlags::NVAL)
+                || native_events.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+            {
+                return Err(io::Error::other("The worker event source failed."));
+            }
+            if control_events.intersects(PollFlags::IN | PollFlags::HUP) {
+                match protocol::receive_control(&control, Sender::Launcher)? {
+                    None | Some(Incoming::Control(Message::Shutdown)) => {
+                        if !self.client.idle()? {
+                            self.client.stop()?;
+                        }
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Unexpected launcher message.",
+                        ));
+                    }
+                }
+            }
+            if native_events.contains(PollFlags::IN) {
+                let mut counter = [0; size_of::<u64>()];
+                match rustix::io::read(self.client.wakeup(), &mut counter) {
+                    Ok(_) | Err(Errno::AGAIN | Errno::INTR) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                loop {
+                    match self.client.next_event()? {
+                        ffi::Event::Empty => break,
+                        ffi::Event::Shutdown => {
+                            protocol::send_control(&control, Message::Closing, None)?;
+                            return Ok(());
+                        }
+                        ffi::Event::Other => {}
+                    }
+                }
+            }
+        }
     }
 }

@@ -11,6 +11,9 @@ fn main() -> io::Result<()> {
     protocol::validate_control_socket(&control)?;
     confinement::restrict_file_writes()?;
     #[cfg(feature = "native-mpv")]
-    let _mpv = mpv::Mpv::new()?;
-    protocol::send_control(&control, protocol::Message::Ready, None)
+    let mpv = mpv::Mpv::new()?;
+    protocol::send_control(&control, protocol::Message::Ready, None)?;
+    #[cfg(feature = "native-mpv")]
+    mpv.run(control)?;
+    Ok(())
 }
