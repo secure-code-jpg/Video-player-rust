@@ -265,13 +265,13 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 
 - [x] **T083.** Use inherited connected descriptors instead of a public filesystem socket.
 
-- [ ] **T084.** Define a small protocol version.
+- [x] **T084.** Define a small protocol version.
 
-- [ ] **T085.** Define fixed message types.
+- [x] **T085.** Define fixed message types.
 
-- [ ] **T086.** Implement bounded message encoding.
+- [x] **T086.** Implement bounded message encoding.
 
-- [ ] **T087.** Implement bounded message decoding.
+- [x] **T087.** Implement bounded message decoding.
 
 - [ ] **T088.** Implement descriptor passing using `SCM_RIGHTS` where needed.
 
