@@ -103,6 +103,13 @@ jobs:
                       cat > /tmp/probe.c <<"C"
                   #include <stddef.h>
                   #include <mpv/client.h>
+                  #include <mpv/render_gl.h>
+                  _Static_assert(sizeof(mpv_render_param) == 16 && offsetof(mpv_render_param, data) == 8, "render parameter layout");
+                  _Static_assert(sizeof(mpv_opengl_init_params) == 16 && offsetof(mpv_opengl_init_params, get_proc_address_ctx) == 8, "OpenGL init layout");
+                  _Static_assert(MPV_RENDER_PARAM_API_TYPE == 1 && MPV_RENDER_PARAM_OPENGL_INIT_PARAMS == 2 &&
+                                 MPV_RENDER_PARAM_WL_DISPLAY == 9, "renderer constants");
+                  _Static_assert(_Generic(&mpv_render_context_create, int (*)(mpv_render_context **, mpv_handle *, mpv_render_param *): 1, default: 0), "renderer create signature");
+                  _Static_assert(_Generic(&mpv_render_context_free, void (*)(mpv_render_context *): 1, default: 0), "renderer free signature");
                   _Static_assert(sizeof(mpv_event) == 24 && _Alignof(mpv_event) == 8, "event layout");
                   _Static_assert(offsetof(mpv_event, event_id) == 0 && offsetof(mpv_event, error) == 4 &&
                                  offsetof(mpv_event, reply_userdata) == 8 && offsetof(mpv_event, data) == 16,
