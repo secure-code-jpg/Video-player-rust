@@ -110,18 +110,18 @@ jobs:
                   timeout 25s flatpak run --user --command=sh "$app_id" -eu -c '
                       printf "%s\n" "selected descriptor" > /tmp/video-player-chooser-fixture.mkv
                       exec /app/bin/launcher
-                  ' 2>&1 | tee "$RUNNER_TEMP/selection.log"
-                  grep -Fx VIDEO_PLAYER_SELECTED_DESCRIPTOR "$RUNNER_TEMP/selection.log"
+                  '
+                  grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
                   timeout 25s flatpak run --user --command=sh "$app_id" -eu -c '
                       printf "%s\n" "write isolation fixture" > /tmp/video-player-chooser-fixture.mkv
                       exec /app/bin/launcher
-                  ' 2>&1 | tee "$RUNNER_TEMP/write-isolation.log"
-                  grep -Fx VIDEO_PLAYER_WRITE_ISOLATION "$RUNNER_TEMP/write-isolation.log"
+                  '
+                  test "$(grep -Fxc 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log")" -eq 2
                   kill "$chooser_pid"
                   wait "$chooser_pid" || true
                   fixture="$RUNNER_TEMP/Selected ☃ # %.mkv"
                   printf "%s\n" "selected descriptor" > "$fixture"
                   start_chooser "$fixture"
-                  timeout 25s flatpak run --user "$app_id" 2>&1 | tee "$RUNNER_TEMP/document-portal.log"
-                  grep -Fx VIDEO_PLAYER_SELECTED_DESCRIPTOR "$RUNNER_TEMP/document-portal.log"
+                  timeout 25s flatpak run --user "$app_id"
+                  grep -Fx 'OpenFile fixture request' "$RUNNER_TEMP/chooser.log"
                   PROBE

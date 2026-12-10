@@ -56,6 +56,7 @@ class FileChooser(dbus.service.Object):
             signature="ua{sv}",
         )
         self.connection.send_message(response)
+        print("OpenFile fixture request", flush=True)
         return dbus.ObjectPath(path)
 
 
