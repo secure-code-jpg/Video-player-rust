@@ -447,17 +447,17 @@ GitHub+1
 
 ## **Phase 9 — Minimal libmpv Rust integration**
 
-- [ ] **T129.** Inspect the exact installed libmpv C headers.
+- [x] **T129.** Inspect the exact installed libmpv C headers.
 
-- [ ] **T130.** Create minimal FFI declarations for only the required functions, constants and structures.
+- [x] **T130.** Create minimal FFI declarations for only the required functions, constants and structures.
 
-- [ ] **T131.** Verify structure layout, alignment, argument types and calling conventions.
+- [x] **T131.** Verify structure layout, alignment, argument types and calling conventions.
 
-- [ ] **T132.** Implement MPV handle ownership using RAII.
+- [x] **T132.** Implement MPV handle ownership using RAII.
 
-- [ ] **T133.** Check the MPV client API version.
+- [x] **T133.** Check the MPV client API version.
 
-- [ ] **T134.** Implement safe MPV initialisation.
+- [x] **T134.** Implement safe MPV initialisation.
 
 - [ ] **T135.** Implement typed property access and fixed command wrappers.
 
@@ -484,6 +484,10 @@ MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfe
 mpv+1
 
 
+
+The installed libmpv 0.42.0 headers report client API 2.6. A C compile check matched the five startup and teardown declarations. The Rust client treats the native handle as opaque, owns it exclusively and terminates it on drop. The Flatpak enables `player/native-mpv` and initializes the client after worker confinement, before Ready. The installed worker fixture initialized, destroyed and recreated the client under confinement, then passed the descriptor delivery, write isolation and mounted document-portal checks. Playback failure testing remains under T143. [Installed Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48577690078)
+
+In the pinned build, MPV compiles out `load-scripts` when Lua, JavaScript and C plugins are disabled. The `osc` and `ytdl` options require Lua and are also compiled out. The worker applies the remaining listed options and treats rejection as a startup failure. [MPV option definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/options/options.c)
 
 ### **MPV security configuration**
 
