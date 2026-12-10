@@ -16,4 +16,4 @@ Record raw measurements or their source and distinguish hardware and software de
 
 ## Phase 11 host validation
 
-The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability were verified. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md). This is environment evidence, not a measured playback benchmark; no CPU, RSS, GPU-engine, dropped-frame or decoder-selection measurements were supplied.
+The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability, plus read/write access checks for `/dev/dri/renderD128` from inside the installed Flatpak sandbox, were verified. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md). This is environment evidence, not a measured playback benchmark; no CPU, RSS, GPU-engine, dropped-frame or decoder-selection measurements were supplied.
