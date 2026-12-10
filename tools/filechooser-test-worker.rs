@@ -1,6 +1,8 @@
 //! Worker fixture for the installed descriptor forwarding test.
 #![forbid(unsafe_code)]
 
+mod confinement;
+
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
@@ -12,6 +14,7 @@ use protocol::{Message, Sender};
 fn main() -> io::Result<()> {
     let control = io::stdin();
     protocol::validate_control_socket(&control)?;
+    confinement::restrict_file_writes()?;
     protocol::send_control(&control, Message::Ready, None)?;
     let descriptor_path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
     match File::open(&descriptor_path) {
