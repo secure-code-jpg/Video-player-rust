@@ -1,4 +1,4 @@
-name: Verify initial workspace
+name: Verify dependency configuration
 
 on:
     push:
@@ -9,100 +9,12 @@ permissions: {}
 jobs:
     verify:
         runs-on: ubuntu-latest
-        timeout-minutes: 10
+        timeout-minutes: 30
         steps:
-            - name: Install pinned Rust
+            - name: Install toolchain and recreate verified workspace
               run: |
                   rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
                   rustup default 1.100.1
-                  git init
-            - name: T012 Create the Rust 2024 workspace
-              run: |
-                  cat > Cargo.toml <<'FILE'
-                  [workspace]
-                  resolver = "3"
-                  members = []
-                  
-                  [workspace.package]
-                  edition = "2024"
-                  license = "AGPL-3.0-or-later"
-                  FILE
-                  cargo locate-project --workspace
-            - name: T013 Add independent launcher and player packages
-              run: |
-                  cat > Cargo.toml <<'FILE'
-                  [workspace]
-                  resolver = "3"
-                  members = ["crates/launcher", "crates/player"]
-                  
-                  [workspace.package]
-                  edition = "2024"
-                  license = "AGPL-3.0-or-later"
-                  FILE
-                  mkdir -p crates/launcher
-                  cat > crates/launcher/Cargo.toml <<'FILE'
-                  [package]
-                  name = "launcher"
-                  version = "0.1.0"
-                  edition.workspace = true
-                  license.workspace = true
-                  publish = false
-                  FILE
-                  mkdir -p crates/player
-                  cat > crates/player/Cargo.toml <<'FILE'
-                  [package]
-                  name = "player"
-                  version = "0.1.0"
-                  edition.workspace = true
-                  license.workspace = true
-                  publish = false
-                  FILE
-                  mkdir -p crates/launcher/src
-                  cat > crates/launcher/src/main.rs <<'FILE'
-                  #![forbid(unsafe_code)]
-                  
-                  fn main() {}
-                  FILE
-                  mkdir -p crates/player/src
-                  cat > crates/player/src/main.rs <<'FILE'
-                  #![forbid(unsafe_code)]
-                  
-                  fn main() {}
-                  FILE
-                  cargo fmt --all -- --check
-                  cargo check --workspace
-                  cargo test --workspace
-            - name: T014 Add the dependency-free protocol package
-              run: |
-                  cat > Cargo.toml <<'FILE'
-                  [workspace]
-                  resolver = "3"
-                  members = ["crates/launcher", "crates/player", "crates/protocol"]
-                  
-                  [workspace.package]
-                  edition = "2024"
-                  license = "AGPL-3.0-or-later"
-                  FILE
-                  mkdir -p crates/protocol
-                  cat > crates/protocol/Cargo.toml <<'FILE'
-                  [package]
-                  name = "protocol"
-                  version = "0.1.0"
-                  edition.workspace = true
-                  license.workspace = true
-                  publish = false
-                  FILE
-                  mkdir -p crates/protocol/src
-                  cat > crates/protocol/src/lib.rs <<'FILE'
-                  //! Shared launcher and player IPC types.
-                  #![forbid(unsafe_code)]
-                  FILE
-                  cargo fmt --all -- --check
-                  cargo check --workspace
-                  cargo test --workspace
-                  cargo tree --workspace
-            - name: T015 Configure workspace warnings and Clippy
-              run: |
                   cat > Cargo.toml <<'FILE'
                   [workspace]
                   resolver = "3"
@@ -142,6 +54,18 @@ jobs:
                   [lints]
                   workspace = true
                   FILE
+                  mkdir -p crates/launcher/src
+                  cat > crates/launcher/src/main.rs <<'FILE'
+                  #![forbid(unsafe_code)]
+                  
+                  fn main() {}
+                  FILE
+                  mkdir -p crates/player/src
+                  cat > crates/player/src/main.rs <<'FILE'
+                  #![forbid(unsafe_code)]
+                  
+                  fn main() {}
+                  FILE
                   mkdir -p crates/protocol
                   cat > crates/protocol/Cargo.toml <<'FILE'
                   [package]
@@ -154,11 +78,11 @@ jobs:
                   [lints]
                   workspace = true
                   FILE
-                  cargo fmt --all -- --check
-                  cargo clippy --workspace --all-targets -- -D warnings
-                  cargo test --workspace
-            - name: T016 Ignore local build artifacts and media fixtures
-              run: |
+                  mkdir -p crates/protocol/src
+                  cat > crates/protocol/src/lib.rs <<'FILE'
+                  //! Shared launcher and player IPC types.
+                  #![forbid(unsafe_code)]
+                  FILE
                   cat > .gitignore <<'FILE'
                   /target/
                   *.tmp
@@ -167,11 +91,7 @@ jobs:
                   *.mp4
                   *.mkv
                   FILE
-                  git check-ignore target/debug/player tests/media/sample.srt sample.mp4 sample.mkv scratch.tmp
-                  cargo test --workspace
-            - name: T017 Record the verified initial workspace lockfile
-              run: |
-                  cat > expected.lock <<'FILE'
+                  cat > Cargo.lock <<'FILE'
                   # This file is automatically @generated by Cargo.
                   # It is not intended for manual editing.
                   version = 4
@@ -188,12 +108,72 @@ jobs:
                   name = "protocol"
                   version = "0.1.0"
                   FILE
+            - name: T028 Resolve eframe with defaults disabled
+              run: |
+                  printf '\n[dependencies]\neframe = { version = "=0.38.0", default-features = false }\n' >> crates/player/Cargo.toml
+                  cargo metadata --format-version 1 > /dev/null
+            - name: T029–T031 Check Wayland and Glow with eframe re-exports
+              run: |
+                  sed -i 's/default-features = false }/default-features = false, features = ["wayland", "glow", "default_fonts"] }/' crates/player/Cargo.toml
+                  cp crates/player/src/main.rs original-player.rs
+                  mkdir -p crates/player/src
+                  cat > crates/player/src/main.rs <<'FILE'
+                  #![forbid(unsafe_code)]
+                  fn main() {
+                      let _: Option<eframe::egui::Context> = None;
+                      let _: Option<eframe::glow::Context> = None;
+                  }
+                  FILE
+                  cargo check -p player
+                  mv original-player.rs crates/player/src/main.rs
+            - name: T032–T033 Check launcher-only zbus
+              run: |
+                  printf '\n[dependencies]\nzbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy"] }\n' >> crates/launcher/Cargo.toml
+                  cargo check -p launcher
+            - name: T034–T035 Check launcher-only URL parser
+              run: |
+                  printf 'url = { version = "=2.5.9", default-features = false, features = ["std"] }\n' >> crates/launcher/Cargo.toml
+                  cargo check -p launcher
+            - name: T036 Check minimal rustix descriptor support
+              run: |
+                  printf 'rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }\n' >> crates/launcher/Cargo.toml
+                  cargo check -p launcher
+            - name: T037 Generate and validate lockfile
+              run: |
                   cargo generate-lockfile
-                  cmp Cargo.lock expected.lock
                   cargo fmt --all -- --check
                   cargo check --workspace --locked
                   cargo clippy --workspace --all-targets --locked -- -D warnings
                   cargo test --workspace --locked
-                  cargo build --workspace --release --locked
-                  test -x target/release/launcher
-                  test -x target/release/player
+                  echo LOCKFILE_BEGIN
+                  cat Cargo.lock
+                  echo LOCKFILE_END
+            - name: T038–T041 Inspect and enforce feature policy
+              run: |
+                  cargo tree --workspace --locked -e features | tee feature-tree.txt
+                  cargo tree --workspace --locked --duplicates
+                  cargo tree -p protocol --locked --prefix none
+                  cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > metadata.json
+                  cat > verify_features.py <<'FILE'
+                  import json
+                  from pathlib import Path
+                  
+                  metadata = json.loads(Path("metadata.json").read_text())
+                  packages = {entry["id"]: entry["name"] for entry in metadata["packages"]}
+                  nodes = {packages[entry["id"]]: entry for entry in metadata["resolve"]["nodes"]}
+                  for name in ("eframe", "egui-winit", "winit", "glutin", "glutin-winit"):
+                      prohibited = {"x11", "glx", "wgpu", "wgpu_no_default_features", "clipboard", "links", "persistence"}
+                      assert not prohibited.intersection(nodes[name]["features"]), (name, nodes[name]["features"])
+                  for name in ("ashpd", "arboard", "webbrowser", "wgpu", "x11-dl", "x11rb", "x11rb-protocol"):
+                      assert name not in nodes, name
+                  assert not nodes["protocol"]["deps"]
+                  assert {dep["name"] for dep in nodes["player"]["deps"]} == {"eframe"}
+                  assert {dep["name"] for dep in nodes["launcher"]["deps"]} == {"rustix", "url", "zbus"}
+                  for entry in metadata["packages"]:
+                      print(entry["name"], entry["version"], entry["license"])
+                  FILE
+                  python3 verify_features.py
+            - name: T042 Audit resolved dependencies
+              run: |
+                  cargo install cargo-audit --locked
+                  cargo audit
