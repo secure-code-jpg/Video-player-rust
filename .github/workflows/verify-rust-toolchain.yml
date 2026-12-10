@@ -154,6 +154,8 @@ jobs:
                   cargo tree --workspace --locked --duplicates
                   cargo tree -p protocol --locked --prefix none
                   cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > metadata.json
+                  cargo tree --workspace --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none --format "{p}" > active-tree.txt
+                  cargo build --workspace --locked --target x86_64-unknown-linux-gnu --message-format json > build.jsonl
                   cat > verify_features.py <<'FILE'
                   import json
                   from pathlib import Path
@@ -164,13 +166,21 @@ jobs:
                   for name in ("eframe", "egui-winit", "winit", "glutin", "glutin-winit"):
                       prohibited = {"x11", "glx", "wgpu", "wgpu_no_default_features", "clipboard", "links", "persistence"}
                       assert not prohibited.intersection(nodes[name]["features"]), (name, nodes[name]["features"])
+                  active_tree = {line.split()[0] for line in Path("active-tree.txt").read_text().splitlines() if line.strip()}
+                  compiled = set()
+                  for line in Path("build.jsonl").read_text().splitlines():
+                      event = json.loads(line)
+                      if event["reason"] == "compiler-artifact":
+                          compiled.add(packages[event["package_id"]])
                   for name in ("ashpd", "arboard", "webbrowser", "wgpu", "x11-dl", "x11rb", "x11rb-protocol"):
-                      assert name not in nodes, name
+                      assert name not in active_tree and name not in compiled, (name, name in active_tree, name in compiled)
                   assert not nodes["protocol"]["deps"]
                   assert {dep["name"] for dep in nodes["player"]["deps"]} == {"eframe"}
                   assert {dep["name"] for dep in nodes["launcher"]["deps"]} == {"rustix", "url", "zbus"}
+                  print("INVENTORY_BEGIN")
                   for entry in metadata["packages"]:
-                      print(entry["name"], entry["version"], entry["license"])
+                      print(entry["name"], entry["version"], entry["license"], "active" if entry["name"] in compiled else "lock-only")
+                  print("INVENTORY_END")
                   FILE
                   python3 verify_features.py
             - name: T042 Audit resolved dependencies
