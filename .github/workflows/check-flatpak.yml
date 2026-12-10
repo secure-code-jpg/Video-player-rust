@@ -80,10 +80,10 @@ jobs:
                       readelf -d /app/lib/libmpv.so
                       ldd /app/lib/libmpv.so
                       ldd /app/lib/libmpv.so > /tmp/mpv-deps
-                      for library in ass placebo avcodec avfilter avformat avutil swresample swscale; do
+                      for library in display-info ass placebo avcodec avfilter avformat avutil swresample swscale; do
                           grep -E "lib${library}\.so[^ ]* => /app/lib/" /tmp/mpv-deps
                       done
-                      for library in mpv ass placebo avcodec avfilter avformat avutil swresample swscale; do
+                      for library in mpv display-info ass placebo avcodec avfilter avformat avutil swresample swscale; do
                           printf "%s\n" "Inspecting ELF hardening for lib${library}.so"
                           readelf -W -l "/app/lib/lib${library}.so" > /tmp/library-segments
                           grep -F GNU_RELRO /tmp/library-segments
