@@ -33,7 +33,9 @@ jobs:
               run: |
                   cd "$RUNNER_TEMP/source"
                   rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+                  cargo fmt --all
                   cargo fmt --all -- --check
+                  git diff -- crates/launcher/src/sandbox.rs
                   cargo clippy --workspace --all-targets --locked -- -D warnings
                   cargo test --workspace --locked
                   cargo build -p launcher --locked

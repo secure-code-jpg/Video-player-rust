@@ -67,7 +67,9 @@ impl fmt::Display for Error {
         match self {
             Self::OutsideFlatpak => formatter.write_str("Run the launcher through Flatpak."),
             Self::InvalidSessionBus => formatter.write_str("The Unix session bus is unavailable."),
-            Self::InvalidWaylandDisplay => formatter.write_str("The Wayland display is unavailable."),
+            Self::InvalidWaylandDisplay => {
+                formatter.write_str("The Wayland display is unavailable.")
+            }
             Self::UnsupportedPortal(version) => {
                 write!(
                     formatter,
@@ -157,7 +159,7 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
         "sandbox-flags",
         Variant::from(SHARE_DISPLAY | SHARE_SOUND | SHARE_GPU),
     )]);
-    Ok(portal
+    portal
         .spawn(
             c"/".to_bytes_with_nul(),
             &argv,
@@ -166,7 +168,8 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
             CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS | NOTIFY_START,
             &options,
         )
-        .await?)
+        .await
+        .map_err(Error::from)
 }
 
 enum PlayerEvent {
