@@ -7,3 +7,6 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+zbus = { version = "=6.6.0", default-features = false, features = ["default-rt", "proxy"] }
