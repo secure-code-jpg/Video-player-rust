@@ -231,15 +231,15 @@ GitHub+1
 
 - [x] **T076.** Implement player exit detection.
 
-- [ ] **T077.** Implement clean worker termination.
+- [x] **T077.** Implement clean worker termination by closing the private control socket. This task uses the transport from T082–T083 because signalling the Flatpak wrapper first can leave the worker running.
 
-- [ ] **T078.** Implement bounded termination time followed by forced termination when necessary.
+- [x] **T078.** Implement bounded termination time followed by forced termination when necessary. [Installed Flatpak validation](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48524342170).
 
-- [ ] **T079.** Ensure the worker terminates if the launcher disappears.
+- [x] **T079.** Ensure the worker terminates if the launcher disappears.
 
-- [ ] **T080.** Test failure when the sandbox portal is unavailable.
+- [x] **T080.** Test failure when the sandbox portal is unavailable.
 
-- [ ] **T081.** Verify that sandbox creation failure never results in unsandboxed playback.
+- [x] **T081.** Verify that sandbox creation failure never results in unsandboxed playback.
 
 ### **Expected security properties**
 
@@ -261,9 +261,9 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 
 ## **Phase 6 — Minimal IPC protocol**
 
-- [ ] **T082.** Create a private Unix-domain socket pair between launcher and player.
+- [x] **T082.** Create a private Unix-domain socket pair between launcher and player.
 
-- [ ] **T083.** Use inherited connected descriptors instead of a public filesystem socket.
+- [x] **T083.** Use inherited connected descriptors instead of a public filesystem socket.
 
 - [ ] **T084.** Define a small protocol version.
 
