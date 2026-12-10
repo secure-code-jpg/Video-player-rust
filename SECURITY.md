@@ -12,3 +12,11 @@ Release requires tests of the installed Flatpak, including descriptor write isol
 - The worker owns each received descriptor and closes it on rejection or shutdown. When loading through libmpv's descriptor-closing interface, the worker transfers each descriptor once. Verify the failure-path ownership contract against the pinned libmpv release before implementing the transfer.
 - The player owns the libmpv client and render context. Disable callbacks and free the render context on the rendering thread before destroying the client.
 - Create and destroy OpenGL resources on the rendering thread with the appropriate context current. The worker process owns all playback and rendering resources for one video.
+
+## Control socket
+
+The launcher passes the worker one connected Unix sequenced-packet socket. It expects a versioned `Ready` packet during startup. Both endpoints have two-second send and receive deadlines. A full queue or idle receive returns a bounded error.
+
+The receiver checks message direction and accepts file descriptors only with a subtitle-descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Media reopen with write access is a separate release test in T112.
+
+On startup failure, the launcher closes the control socket and gives the worker time to exit. If the worker stays alive, the launcher asks the Flatpak portal to kill the process group. [Installed shutdown and isolation checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48524342170)

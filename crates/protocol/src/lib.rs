@@ -10,21 +10,29 @@ pub use transport::{Incoming, Sender, receive_control, send_control};
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
+    time::Duration,
 };
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType, socketpair, sockopt};
+
+const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The only inherited descriptor used for worker IPC.
 pub const CONTROL_FD: u32 = 0;
 
 /// Create connected, unnamed Unix sockets that preserve packet boundaries.
 pub fn control_socket_pair() -> io::Result<(OwnedFd, OwnedFd)> {
-    Ok(socketpair(
+    let (launcher, worker) = socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC,
         None,
-    )?)
+    )?;
+    for endpoint in [&launcher, &worker] {
+        sockopt::set_socket_timeout(endpoint, sockopt::Timeout::Recv, Some(CONTROL_IO_TIMEOUT))?;
+        sockopt::set_socket_timeout(endpoint, sockopt::Timeout::Send, Some(CONTROL_IO_TIMEOUT))?;
+    }
+    Ok((launcher, worker))
 }
 
 /// Check that the inherited worker endpoint uses the expected transport.
@@ -54,6 +62,12 @@ mod tests {
         for socket in [&launcher, &worker] {
             validate_control_socket(socket)?;
             assert!(fcntl_getfd(socket)?.contains(FdFlags::CLOEXEC));
+            for direction in [sockopt::Timeout::Recv, sockopt::Timeout::Send] {
+                assert_eq!(
+                    sockopt::socket_timeout(socket, direction)?,
+                    Some(CONTROL_IO_TIMEOUT)
+                );
+            }
         }
 
         let mut launcher = File::from(launcher);

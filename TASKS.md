@@ -279,9 +279,9 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 
 - [x] **T090.** Reject unexpected messages and descriptors.
 
-- [ ] **T091.** Implement backpressure, timeouts and disconnect handling.
+- [x] **T091.** Implement backpressure, timeouts and disconnect handling.
 
-- [ ] **T092.** Test malformed messages, truncated messages, unknown message types and repeated file-selection requests.
+- [x] **T092.** Test malformed messages, truncated messages, unknown message types and repeated file-selection requests. The transport tests verify packet boundaries. Chooser-level suppression is tracked in T101.
 
 ### **Proposed protocol**
 

@@ -33,6 +33,7 @@ pub enum Incoming {
 }
 
 /// Send exactly one control packet, optionally with its subtitle descriptor.
+/// A full socket queue reaches its configured deadline and returns `WouldBlock`.
 pub fn send_control(
     socket: impl AsFd,
     message: Message,
@@ -71,6 +72,7 @@ pub fn send_control(
 }
 
 /// Receive one authorized packet. A peer closing the socket returns `None`.
+/// A configured receive deadline without a packet returns `WouldBlock`.
 pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<Incoming>> {
     let mut payload = [0; MAX_PACKET_BYTES];
     let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
@@ -224,6 +226,27 @@ mod tests {
     }
 
     #[test]
+    fn idle_receive_times_out_and_peer_close_is_observable() -> io::Result<()> {
+        let (launcher, worker) = control_socket_pair()?;
+        rustix::net::sockopt::set_socket_timeout(
+            &launcher,
+            rustix::net::sockopt::Timeout::Recv,
+            Some(std::time::Duration::from_millis(25)),
+        )?;
+        let error = receive_control(&launcher, Sender::Worker).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(worker);
+        assert!(receive_control(&launcher, Sender::Worker)?.is_none());
+        assert_eq!(
+            send_control(&launcher, Message::Shutdown, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rejects_multiple_descriptors_and_truncated_packets() -> io::Result<()> {
         let (launcher, worker) = control_socket_pair()?;
         let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
@@ -258,6 +281,72 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_file_requests_keep_their_packet_boundaries() -> io::Result<()> {
+        let (launcher, worker) = control_socket_pair()?;
+        for request in [
+            Message::RequestOpenVideo,
+            Message::RequestOpenVideo,
+            Message::RequestOpenSubtitle,
+        ] {
+            send_control(&worker, request, None)?;
+        }
+        drop(worker);
+
+        for expected in [
+            Message::RequestOpenVideo,
+            Message::RequestOpenVideo,
+            Message::RequestOpenSubtitle,
+        ] {
+            assert!(matches!(
+                receive_control(&launcher, Sender::Worker)?,
+                Some(Incoming::Control(message)) if message == expected
+            ));
+        }
+        assert!(receive_control(launcher, Sender::Worker)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn full_send_queue_returns_after_the_socket_deadline() -> io::Result<()> {
+        use rustix::{io::Errno, net::sockopt};
+        use std::time::Duration;
+
+        let (launcher, _worker) = control_socket_pair()?;
+        sockopt::set_socket_send_buffer_size(&launcher, 1024)?;
+        sockopt::set_socket_timeout(
+            &launcher,
+            sockopt::Timeout::Send,
+            Some(Duration::from_millis(25)),
+        )?;
+
+        let payload = [0; MAX_PACKET_BYTES];
+        let mut full = false;
+        for _ in 0..256 {
+            match sendmsg(
+                &launcher,
+                &[IoSlice::new(&payload)],
+                &mut SendAncillaryBuffer::default(),
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            ) {
+                Ok(_) => {}
+                Err(Errno::AGAIN) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        assert!(full);
+        assert_eq!(
+            send_control(&launcher, Message::Shutdown, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
         );
         Ok(())
     }

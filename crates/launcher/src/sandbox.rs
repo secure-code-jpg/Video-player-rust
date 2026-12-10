@@ -1,7 +1,13 @@
 //! Access to the Flatpak Spawn portal over the sandbox's filtered session bus.
 
 use std::{
-    collections::HashMap, fmt, future::poll_fn, os::fd::AsFd, path::Path, pin::Pin, time::Duration,
+    collections::HashMap,
+    fmt,
+    future::poll_fn,
+    os::fd::{AsFd, OwnedFd},
+    path::Path,
+    pin::Pin,
+    time::Duration,
 };
 
 use zbus::{
@@ -60,6 +66,7 @@ pub(crate) enum Error {
     Runtime(std::io::Error),
     ControlSocket(std::io::Error),
     StartupTimedOut,
+    MissingReady,
     PortalDisconnected,
     PlayerExited(u32),
 }
@@ -81,6 +88,7 @@ impl fmt::Display for Error {
             Self::Portal(error) => write!(formatter, "Flatpak Spawn portal error: {error}"),
             Self::Runtime(error) => write!(formatter, "Launcher runtime error: {error}"),
             Self::ControlSocket(error) => write!(formatter, "Control socket error: {error}"),
+            Self::MissingReady => formatter.write_str("The sandboxed player did not send Ready."),
             Self::StartupTimedOut => {
                 formatter.write_str("The sandboxed player did not start in time.")
             }
@@ -146,14 +154,33 @@ pub(crate) async fn run() -> Result<(), Error> {
         .timeout(STARTUP_TIMEOUT, player_event(&mut signals, pid))
         .await
     {
-        Ok(Ok(PlayerEvent::Started)) => exit_result(wait_for_exit(&mut signals, pid).await?),
-        Ok(Ok(PlayerEvent::Exited(status))) => exit_result(status),
+        Ok(Ok(PlayerEvent::Started)) => {
+            if let Err(error) = confirm_worker_ready(&control) {
+                drop(control);
+                stop_player(&portal, &mut signals, pid, &runtime).await;
+                return Err(error);
+            }
+            exit_result(wait_for_exit(&mut signals, pid).await?)
+        }
+        Ok(Ok(PlayerEvent::Exited(status))) => {
+            exit_result(status)?;
+            confirm_worker_ready(&control)
+        }
         Ok(Err(error)) => Err(error),
         Err(_) => {
             drop(control);
             stop_player(&portal, &mut signals, pid, &runtime).await;
             Err(Error::StartupTimedOut)
         }
+    }
+}
+
+fn confirm_worker_ready(control: &OwnedFd) -> Result<(), Error> {
+    let incoming = protocol::receive_control(control, protocol::Sender::Worker)
+        .map_err(Error::ControlSocket)?;
+    match incoming {
+        Some(protocol::Incoming::Control(protocol::Message::Ready)) => Ok(()),
+        _ => Err(Error::MissingReady),
     }
 }
 
