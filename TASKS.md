@@ -273,11 +273,11 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 
 - [x] **T087.** Implement bounded message decoding.
 
-- [ ] **T088.** Implement descriptor passing using `SCM_RIGHTS` where needed.
+- [x] **T088.** Implement descriptor passing using `SCM_RIGHTS` where needed.
 
-- [ ] **T089.** Validate the number, type and access mode of received descriptors.
+- [x] **T089.** Validate the number, type and access mode of received descriptors.
 
-- [ ] **T090.** Reject unexpected messages and descriptors.
+- [x] **T090.** Reject unexpected messages and descriptors.
 
 - [ ] **T091.** Implement backpressure, timeouts and disconnect handling.
 
