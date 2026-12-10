@@ -8,6 +8,9 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+native-mpv = []
+
 [dependencies]
 eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"] }
 landlock = { version = "=0.4.8", default-features = false }
