@@ -299,8 +299,11 @@ impl eframe::App for PlayerWindow<'_> {
                     Ok(Event::Position(position)) => self.position = position,
                     Ok(Event::Duration(duration)) => self.duration = duration,
                     Ok(Event::Paused(paused)) => self.paused = paused,
-                    Ok(Event::CommandFailed(code)) => {
-                        self.status = Some(format!("Playback command failed ({code})."));
+                    Ok(Event::CommandFailed(error)) => {
+                        self.status = Some(format!("Playback command failed: {error}"));
+                    }
+                    Ok(Event::PlaybackError(error)) => {
+                        self.status = Some(format!("Playback failed: {error}"));
                     }
                     Ok(Event::Shutdown | Event::EndOfFile) => {
                         context.send_viewport_cmd(egui::ViewportCommand::Close);
