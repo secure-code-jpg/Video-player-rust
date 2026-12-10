@@ -1,8 +1,16 @@
 //! Direct access to the desktop FileChooser portal.
 
 use std::{
-    cell::Cell, collections::HashMap, fmt::Write, fs::File, future::poll_fn, io::Read,
-    os::fd::OwnedFd, path::PathBuf, pin::Pin, time::Duration,
+    cell::Cell,
+    collections::HashMap,
+    fmt::Write,
+    fs::File,
+    future::poll_fn,
+    io::Read,
+    os::fd::{AsRawFd, OwnedFd},
+    path::PathBuf,
+    pin::Pin,
+    time::Duration,
 };
 
 use protocol::SelectionError;
@@ -223,14 +231,29 @@ fn selected_path(uri: &str) -> Result<PathBuf, SelectionError> {
 fn open_selection(uri: &str) -> Result<OwnedFd, SelectionError> {
     let path = selected_path(uri)?;
     let unavailable = SelectionError::FileUnavailable;
-    let descriptor = open(
+    // Pin the inode before opening it for I/O so device drivers are never invoked.
+    let candidate = open(
         path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::NOFOLLOW,
+        OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(|_| unavailable)?;
+    let candidate_metadata = fstat(&candidate).map_err(|_| unavailable)?;
+    if FileType::from_raw_mode(candidate_metadata.st_mode) != FileType::RegularFile {
+        return Err(unavailable);
+    }
+
+    let descriptor = open(
+        format!("/proc/self/fd/{}", candidate.as_raw_fd()),
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )
     .map_err(|_| unavailable)?;
     let metadata = fstat(&descriptor).map_err(|_| unavailable)?;
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile {
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+        || metadata.st_dev != candidate_metadata.st_dev
+        || metadata.st_ino != candidate_metadata.st_ino
+    {
         return Err(unavailable);
     }
     Ok(descriptor)
@@ -459,6 +482,10 @@ mod tests {
                 "{path:?}"
             );
         }
+        assert_eq!(
+            open_selection("file:///dev/null").unwrap_err(),
+            SelectionError::FileUnavailable,
+        );
         let inaccessible = directory.0.join("inaccessible");
         fs::write(&inaccessible, b"private")?;
         fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o000))?;
