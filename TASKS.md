@@ -580,7 +580,7 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 ## **Phase 11 — Intel hardware acceleration**
 
-- [ ] **T152.** Verify that the appropriate Intel VA-API runtime driver is available.
+- [x] **T152.** Verify that the appropriate Intel VA-API runtime driver is available. (Host validation: Intel iHD 26.4.0 initializes successfully; Flatpak Intel VAAPI runtime 26.08 is installed. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).)
 
 - [ ] **T153.** Verify access to the necessary DRM render device.
 
