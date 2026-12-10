@@ -1,0 +1,6 @@
+/target/
+*.tmp
+*~
+/tests/media/
+*.mp4
+*.mkv
