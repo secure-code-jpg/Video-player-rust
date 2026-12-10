@@ -1,4 +1,4 @@
-name: Validate installed Flatpak
+name: Validate launcher portal access
 
 on:
     push:
@@ -19,12 +19,25 @@ jobs:
               run: |
                   sudo apt-get update
                   sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston
+            - name: Check typed portal client and host rejection
+              run: |
+                  cd "$RUNNER_TEMP/source"
+                  rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+                  cargo fmt --all -- --check
+                  cargo clippy --workspace --all-targets --locked -- -D warnings
+                  cargo test --workspace --locked
+                  cargo build -p launcher --locked
+                  if target/debug/launcher > "$RUNNER_TEMP/outside.log" 2>&1; then
+                      echo "Launcher unexpectedly succeeded outside Flatpak"
+                      exit 1
+                  fi
+                  grep -F 'Run the launcher through Flatpak.' "$RUNNER_TEMP/outside.log"
             - name: T060 Validate AppStream metainfo and desktop entry
               run: |
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
                   appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
-            - name: T061–T063 Build, install, inspect permissions and launch under Wayland
+            - name: T065–T066 Query the installed portal from the Flatpak launcher
               run: |
                   cd "$RUNNER_TEMP/source"
                   dbus-run-session -- bash -euo pipefail <<'PROBE'
