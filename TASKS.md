@@ -582,7 +582,7 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [x] **T152.** Verify that the appropriate Intel VA-API runtime driver is available. (Host validation: Intel iHD 26.4.0 initializes successfully; Flatpak Intel VAAPI runtime 26.08 is installed. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).)
 
-- [ ] **T153.** Verify access to the necessary DRM render device.
+- [x] **T153.** Verify access to the necessary DRM render device. (Inside the installed Flatpak app sandbox, `/dev/dri/renderD128` exists and passes both `test -r` and `test -w`; see [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).)
 
 - [x] **T154.** Initialise the Wayland-compatible EGL/OpenGL rendering environment.
 
