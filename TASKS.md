@@ -187,13 +187,13 @@ finish-args:
 
 - [x] **T059.** Create a minimal desktop entry without file associations or file-path arguments.
 
-- [ ] **T060.** Create minimal AppStream metadata.
+- [x] **T060.** Create minimal AppStream metadata.
 
-- [ ] **T061.** Build and install the initial Flatpak.
+- [x] **T061.** Build and install the initial Flatpak.
 
-- [ ] **T062.** Inspect effective installed permissions using Flatpak's permission inspection commands.
+- [x] **T062.** Inspect effective installed permissions using Flatpak's permission inspection commands.
 
-- [ ] **T063.** Test the application under a native Wayland session.
+- [x] **T063.** Test the application under a native Wayland session.
 
 Flatpak supplies a sandbox by default, but some application-private directories remain accessible. The worker's more restrictive sandbox must be tested separately.&#x20;
 
@@ -205,7 +205,7 @@ GitHub+1
 
 ## **Phase 5 — Process isolation and supervision**
 
-- [ ] **T064.** Inspect the exact installed Flatpak `Spawn` portal interface.
+- [x] **T064.** Inspect the exact installed Flatpak `Spawn` portal interface. The hosted runner reported portal version 7 and supports mask 1.
 
 - [ ] **T065.** Implement a minimal typed zbus proxy for the required methods.
 
