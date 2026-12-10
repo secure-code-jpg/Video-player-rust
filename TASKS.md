@@ -140,23 +140,23 @@ cargo tree --workspace --duplicates
 
 - [x] **T041.** Verify that the application does not enable X11, WGPU, clipboard integration, browser link handling or persistence through the egui dependency graph.
 
-- [ ] **T042.** Audit all resolved dependencies for known vulnerabilities.
+- [x] **T042.** Audit all resolved dependencies for known vulnerabilities.
 
-- [ ] **T043.** Record the complete dependency inventory.
+- [x] **T043.** Record the complete dependency inventory.
 
 **Phase completion requirement:** Every direct dependency has an explicit purpose. No prohibited application feature is enabled.
 
 ## **Phase 4 — Minimal Flatpak packaging**
 
-- [ ] **T044.** Verify the latest maintained Freedesktop runtime branch.
+- [x] **T044.** Verify the latest maintained Freedesktop runtime branch.
 
-- [ ] **T045.** Select `org.freedesktop.Platform` rather than a full GNOME or KDE runtime.
+- [x] **T045.** Select `org.freedesktop.Platform` rather than a full GNOME or KDE runtime.
 
-- [ ] **T046.** Select the matching `org.freedesktop.Sdk`.
+- [x] **T046.** Select the matching `org.freedesktop.Sdk`.
 
-- [ ] **T047.** Select the matching Rust stable SDK extension.
+- [x] **T047.** Select the matching Rust stable SDK extension.
 
-- [ ] **T048.** Verify the compiler version provided by that extension.
+- [x] **T048.** Verify the compiler version provided by that extension. The Freedesktop 26.08 extension provided Rust 1.98.0 in the hosted probe. The application build still requires the pinned Rust 1.100.1.
 
 - [ ] **T049.** Select a unique permanent application ID.
 
