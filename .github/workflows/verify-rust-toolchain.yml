@@ -1,4 +1,4 @@
-name: Probe Flatpak build environment
+name: Verify Rust distribution checksums
 
 on:
     push:
@@ -7,23 +7,22 @@ on:
 permissions: {}
 
 jobs:
-    probe:
+    verify:
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 10
         steps:
-            - name: Install Flatpak tooling
+            - name: Fetch and verify official component archives
               run: |
-                  sudo apt-get update
-                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon
-                  flatpak --version
-                  flatpak-builder --version
-            - name: Verify the Freedesktop SDK and Rust extension
-              run: |
-                  dbus-run-session -- bash -euo pipefail <<'PROBE'
-                  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-                  flatpak remote-info --user flathub org.freedesktop.Platform//26.08
-                  flatpak remote-info --user flathub org.freedesktop.Sdk//26.08
-                  flatpak remote-info --user flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
-                  flatpak install --user -y --noninteractive flathub org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
-                  flatpak run --user --devel --command=sh org.freedesktop.Sdk//26.08 -c '/usr/lib/sdk/rust-stable/bin/rustc --version && /usr/lib/sdk/rust-stable/bin/cargo --version'
-                  PROBE
+                  base=https://static.rust-lang.org/dist/2026-11-27
+                  for component in rustc cargo rust-std; do
+                      archive="$component-1.100.1-x86_64-unknown-linux-gnu.tar.xz"
+                      curl --fail --silent --show-error --location "$base/$archive.sha256" -o "$archive.sha256"
+                      curl --fail --silent --show-error --location "$base/$archive" -o "$archive"
+                      hash=$(cut -d' ' -f1 "$archive.sha256")
+                      printf '%s  %s\n' "$hash" "$archive" | sha256sum --check
+                      printf 'RUST-ARCHIVE %s %s\n' "$archive" "$hash"
+                      tar -xf "$archive"
+                      "./${archive%.tar.xz}/install.sh" --prefix="$RUNNER_TEMP/rust" --disable-ldconfig
+                  done
+                  "$RUNNER_TEMP/rust/bin/rustc" --version
+                  "$RUNNER_TEMP/rust/bin/cargo" --version
