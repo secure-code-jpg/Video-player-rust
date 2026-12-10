@@ -76,6 +76,7 @@ pub(crate) enum Error {
     MissingReady,
     PortalDisconnected,
     PlayerExited(u32),
+    WorkerFailed(String),
 }
 
 impl fmt::Display for Error {
@@ -110,6 +111,9 @@ impl fmt::Display for Error {
                     formatter,
                     "The sandboxed player failed with wait status {status}."
                 )
+            }
+            Self::WorkerFailed(message) => {
+                write!(formatter, "The sandboxed player failed: {message}")
             }
         }
     }
@@ -212,7 +216,16 @@ async fn supervise_worker(
         .await
         .map_err(|_| Error::StartupTimedOut)??;
     if let PlayerEvent::Exited(status) = event {
-        let status = exit_result(status).and_then(|()| confirm_worker_ready(&control));
+        let ready = confirm_worker_ready(&control);
+        let status = match ready {
+            Ok(()) => exit_result(status),
+            Err(Error::WorkerFailed(message)) => Err(Error::WorkerFailed(message)),
+            Err(Error::MissingReady) => match exit_result(status) {
+                Err(error) => Err(error),
+                Ok(()) => Err(Error::MissingReady),
+            },
+            Err(error) => Err(error),
+        };
         return Ok(WorkerOutcome::Exited(status));
     }
 
@@ -241,10 +254,14 @@ async fn supervise_worker(
         chooser.select(kind).await
     }));
     poll_fn(|context| {
+        // Prefer a queued worker diagnostic over the exit signal it precedes.
+        if let Poll::Ready(result) = requests.as_mut().poll(context) {
+            return Poll::Ready(result);
+        }
         if let Poll::Ready(status) = exit.as_mut().poll(context) {
             return Poll::Ready(status.map(|status| WorkerOutcome::Exited(exit_result(status))));
         }
-        requests.as_mut().poll(context)
+        Poll::Pending
     })
     .await
 }
@@ -257,6 +274,9 @@ async fn receive_request(control: &AsyncIo<File, Shared>) -> Result<Option<Selec
     match incoming {
         Some(Incoming::Control(Message::RequestOpenVideo)) => Ok(Some(SelectionKind::Video)),
         Some(Incoming::Control(Message::RequestOpenSubtitle)) => Ok(Some(SelectionKind::Subtitle)),
+        Some(Incoming::Control(Message::WorkerError(message))) => {
+            Err(Error::WorkerFailed(message))
+        }
         Some(Incoming::Control(Message::Closing)) | None => Ok(None),
         _ => Err(Error::ControlSocket(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -318,6 +338,9 @@ fn confirm_worker_ready(control: &OwnedFd) -> Result<(), Error> {
         .map_err(Error::ControlSocket)?;
     match incoming {
         Some(protocol::Incoming::Control(protocol::Message::Ready)) => Ok(()),
+        Some(protocol::Incoming::Control(protocol::Message::WorkerError(message))) => {
+            Err(Error::WorkerFailed(message))
+        }
         _ => Err(Error::MissingReady),
     }
 }
@@ -544,6 +567,21 @@ mod tests {
                 .unwrap();
             assert!(matches!(outcome, WorkerOutcome::Closing));
         });
+    }
+
+    #[test]
+    fn worker_startup_error_is_reported_to_the_launcher() {
+        let (launcher, worker) = protocol::control_socket_pair().unwrap();
+        protocol::send_control(
+            &worker,
+            Message::WorkerError("libmpv initialization failed".to_owned()),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            confirm_worker_ready(&launcher),
+            Err(Error::WorkerFailed(message)) if message == "libmpv initialization failed"
+        ));
     }
 
     #[test]
