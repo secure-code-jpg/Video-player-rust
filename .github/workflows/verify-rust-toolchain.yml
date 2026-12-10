@@ -1,4 +1,4 @@
-name: Verify pinned Rust compiler
+name: Verify initial workspace
 
 on:
     push:
@@ -11,10 +11,189 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 10
         steps:
-            - name: Install and verify Rust 1.100.1
+            - name: Install pinned Rust
               run: |
                   rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
-                  rustc +1.100.1 --version
-                  cargo +1.100.1 --version
-                  cargo +1.100.1 clippy --version
-                  cargo +1.100.1 fmt --version
+                  rustup default 1.100.1
+                  git init
+            - name: T012 Create the Rust 2024 workspace
+              run: |
+                  cat > Cargo.toml <<'FILE'
+                  [workspace]
+                  resolver = "3"
+                  members = []
+                  
+                  [workspace.package]
+                  edition = "2024"
+                  license = "AGPL-3.0-or-later"
+                  FILE
+                  cargo locate-project --workspace
+            - name: T013 Add independent launcher and player packages
+              run: |
+                  cat > Cargo.toml <<'FILE'
+                  [workspace]
+                  resolver = "3"
+                  members = ["crates/launcher", "crates/player"]
+                  
+                  [workspace.package]
+                  edition = "2024"
+                  license = "AGPL-3.0-or-later"
+                  FILE
+                  mkdir -p crates/launcher
+                  cat > crates/launcher/Cargo.toml <<'FILE'
+                  [package]
+                  name = "launcher"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  FILE
+                  mkdir -p crates/player
+                  cat > crates/player/Cargo.toml <<'FILE'
+                  [package]
+                  name = "player"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  FILE
+                  mkdir -p crates/launcher/src
+                  cat > crates/launcher/src/main.rs <<'FILE'
+                  #![forbid(unsafe_code)]
+                  
+                  fn main() {}
+                  FILE
+                  mkdir -p crates/player/src
+                  cat > crates/player/src/main.rs <<'FILE'
+                  #![forbid(unsafe_code)]
+                  
+                  fn main() {}
+                  FILE
+                  cargo fmt --all -- --check
+                  cargo check --workspace
+                  cargo test --workspace
+            - name: T014 Add the dependency-free protocol package
+              run: |
+                  cat > Cargo.toml <<'FILE'
+                  [workspace]
+                  resolver = "3"
+                  members = ["crates/launcher", "crates/player", "crates/protocol"]
+                  
+                  [workspace.package]
+                  edition = "2024"
+                  license = "AGPL-3.0-or-later"
+                  FILE
+                  mkdir -p crates/protocol
+                  cat > crates/protocol/Cargo.toml <<'FILE'
+                  [package]
+                  name = "protocol"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  FILE
+                  mkdir -p crates/protocol/src
+                  cat > crates/protocol/src/lib.rs <<'FILE'
+                  //! Shared launcher and player IPC types.
+                  #![forbid(unsafe_code)]
+                  FILE
+                  cargo fmt --all -- --check
+                  cargo check --workspace
+                  cargo test --workspace
+                  cargo tree --workspace
+            - name: T015 Configure workspace warnings and Clippy
+              run: |
+                  cat > Cargo.toml <<'FILE'
+                  [workspace]
+                  resolver = "3"
+                  members = ["crates/launcher", "crates/player", "crates/protocol"]
+                  
+                  [workspace.package]
+                  edition = "2024"
+                  license = "AGPL-3.0-or-later"
+                  
+                  [workspace.lints.rust]
+                  warnings = "deny"
+                  
+                  [workspace.lints.clippy]
+                  all = "deny"
+                  FILE
+                  mkdir -p crates/launcher
+                  cat > crates/launcher/Cargo.toml <<'FILE'
+                  [package]
+                  name = "launcher"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  
+                  [lints]
+                  workspace = true
+                  FILE
+                  mkdir -p crates/player
+                  cat > crates/player/Cargo.toml <<'FILE'
+                  [package]
+                  name = "player"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  
+                  [lints]
+                  workspace = true
+                  FILE
+                  mkdir -p crates/protocol
+                  cat > crates/protocol/Cargo.toml <<'FILE'
+                  [package]
+                  name = "protocol"
+                  version = "0.1.0"
+                  edition.workspace = true
+                  license.workspace = true
+                  publish = false
+                  
+                  [lints]
+                  workspace = true
+                  FILE
+                  cargo fmt --all -- --check
+                  cargo clippy --workspace --all-targets -- -D warnings
+                  cargo test --workspace
+            - name: T016 Ignore local build artifacts and media fixtures
+              run: |
+                  cat > .gitignore <<'FILE'
+                  /target/
+                  *.tmp
+                  *~
+                  /tests/media/
+                  *.mp4
+                  *.mkv
+                  FILE
+                  git check-ignore target/debug/player tests/media/sample.srt sample.mp4 sample.mkv scratch.tmp
+                  cargo test --workspace
+            - name: T017 Record the verified initial workspace lockfile
+              run: |
+                  cat > expected.lock <<'FILE'
+                  # This file is automatically @generated by Cargo.
+                  # It is not intended for manual editing.
+                  version = 4
+                  
+                  [[package]]
+                  name = "launcher"
+                  version = "0.1.0"
+                  
+                  [[package]]
+                  name = "player"
+                  version = "0.1.0"
+                  
+                  [[package]]
+                  name = "protocol"
+                  version = "0.1.0"
+                  FILE
+                  cargo generate-lockfile
+                  cmp Cargo.lock expected.lock
+                  cargo fmt --all -- --check
+                  cargo check --workspace --locked
+                  cargo clippy --workspace --all-targets --locked -- -D warnings
+                  cargo test --workspace --locked
+                  cargo build --workspace --release --locked
+                  test -x target/release/launcher
+                  test -x target/release/player
