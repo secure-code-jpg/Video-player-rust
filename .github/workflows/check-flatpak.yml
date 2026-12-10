@@ -74,6 +74,32 @@ jobs:
                   test -x "$RUNNER_TEMP/build/files/bin/launcher"
                   test -x "$RUNNER_TEMP/build/files/bin/player"
                   test -f "$RUNNER_TEMP/build/files/share/metainfo/$app_id.metainfo.xml"
+                  flatpak build "$RUNNER_TEMP/build" sh -eu -c '
+                      export PKG_CONFIG_PATH=/app/lib/pkgconfig
+                      pkg-config --modversion mpv libass libplacebo libavcodec libavfilter libavformat libavutil libswresample libswscale
+                      readelf -d /app/lib/libmpv.so
+                      ldd /app/lib/libmpv.so
+                      ldd /app/lib/libmpv.so > /tmp/mpv-deps
+                      for library in ass placebo avcodec avfilter avformat avutil swresample swscale; do
+                          grep -E "lib${library}\.so[^ ]* => /app/lib/" /tmp/mpv-deps
+                      done
+                      test ! -x /app/bin/mpv
+                      cat > /tmp/probe.c <<"C"
+                  #include <mpv/client.h>
+                  int main(void) {
+                      if (mpv_client_api_version() != MPV_CLIENT_API_VERSION)
+                          return 1;
+                      mpv_handle *handle = mpv_create();
+                      if (!handle)
+                          return 2;
+                      int result = mpv_initialize(handle);
+                      mpv_terminate_destroy(handle);
+                      return result < 0 ? 3 : 0;
+                  }
+                  C
+                      cc /tmp/probe.c -o /tmp/mpv-probe $(pkg-config --cflags --libs mpv)
+                      /tmp/mpv-probe
+                  '
                   flatpak info --user --show-commit org.freedesktop.Sdk//26.08
                   flatpak run --user --command=sh org.freedesktop.Sdk//26.08 -eu -c '
                       for module in libavcodec libavfilter libavformat libavutil libass libplacebo libva egl gl wayland-client wayland-protocols libpulse; do

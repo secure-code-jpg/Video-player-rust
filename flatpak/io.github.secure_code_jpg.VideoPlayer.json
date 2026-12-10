@@ -12,6 +12,128 @@
     ],
     "modules": [
         {
+            "name": "libass",
+            "buildsystem": "autotools",
+            "config-opts": [
+                "--disable-static",
+                "--enable-fontconfig",
+                "--disable-libunibreak"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz",
+                    "sha256": "2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc"
+                }
+            ],
+            "post-install": [
+                "install -Dm0644 COPYING \"$FLATPAK_DEST/share/licenses/libass/COPYING\""
+            ]
+        },
+        {
+            "name": "libplacebo",
+            "buildsystem": "meson",
+            "config-opts": [
+                "--wrap-mode=nodownload",
+                "-Dauto_features=disabled",
+                "-Dopengl=enabled",
+                "-Dgl-proc-addr=enabled",
+                "-Ddemos=false"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0",
+                    "sha256": "f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5",
+                    "archive-type": "tar-gzip"
+                },
+                {
+                    "type": "archive",
+                    "url": "https://codeload.github.com/Dav1dde/glad/tar.gz/73db193f853e2ee079bf3ca8a64aa2eaf6459043",
+                    "sha256": "33dbeae44d8315ece57e14eba4b1b4a02ac5406d1c4f49cd20048c91522a6b9a",
+                    "dest": "3rdparty/glad",
+                    "archive-type": "tar-gzip"
+                },
+                {
+                    "type": "archive",
+                    "url": "https://codeload.github.com/pallets/jinja/tar.gz/15206881c006c79667fe5154fe80c01c65410679",
+                    "sha256": "b88a20dcc2e34072fcf4159325bc6c34cd4b29a81a8b83d15d2f28ba561da296",
+                    "dest": "3rdparty/jinja",
+                    "archive-type": "tar-gzip"
+                },
+                {
+                    "type": "archive",
+                    "url": "https://codeload.github.com/pallets/markupsafe/tar.gz/297fc8e356e6836a62087949245d09a28e9f1b13",
+                    "sha256": "da7c010c9c81a66ac73036558c1fcb6212b50482f43211cd1254035b94f82414",
+                    "dest": "3rdparty/markupsafe",
+                    "archive-type": "tar-gzip"
+                }
+            ],
+            "post-install": [
+                "install -Dm0644 LICENSE \"$FLATPAK_DEST/share/licenses/libplacebo/LICENSE\""
+            ]
+        },
+        {
+            "name": "ffmpeg",
+            "buildsystem": "autotools",
+            "config-opts": [
+                "--enable-shared",
+                "--disable-static",
+                "--disable-autodetect",
+                "--disable-programs",
+                "--disable-doc",
+                "--disable-network",
+                "--disable-avdevice",
+                "--disable-encoders",
+                "--disable-muxers",
+                "--disable-protocols",
+                "--enable-protocol=file,pipe,fd",
+                "--enable-vaapi"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+                }
+            ],
+            "post-install": [
+                "install -Dm0644 COPYING.LGPLv2.1 \"$FLATPAK_DEST/share/licenses/ffmpeg/COPYING.LGPLv2.1\""
+            ]
+        },
+        {
+            "name": "libmpv",
+            "buildsystem": "meson",
+            "config-opts": [
+                "--wrap-mode=nodownload",
+                "-Dauto_features=disabled",
+                "-Dcplayer=false",
+                "-Dlibmpv=true",
+                "-Dbuild-date=false",
+                "-Dlua=disabled",
+                "-Dgl=enabled",
+                "-Dplain-gl=enabled",
+                "-Degl=enabled",
+                "-Degl-wayland=enabled",
+                "-Dwayland=enabled",
+                "-Ddrm=enabled",
+                "-Dvaapi=enabled",
+                "-Dvaapi-drm=enabled",
+                "-Dpulse=enabled"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.42.0",
+                    "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd",
+                    "archive-type": "tar-gzip"
+                }
+            ],
+            "post-install": [
+                "install -Dm0644 LICENSE.GPL \"$FLATPAK_DEST/share/licenses/libmpv/LICENSE.GPL\""
+            ]
+        },
+        {
             "name": "video-player",
             "buildsystem": "simple",
             "build-options": {

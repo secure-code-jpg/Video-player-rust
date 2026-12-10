@@ -13,7 +13,7 @@ These are candidates from the implementation brief. Verify release availability,
 | [Landlock](https://landlock.io/) | 0.4.8 | Worker file write and truncate confinement | MIT OR Apache-2.0 |
 | [Freedesktop SDK](https://freedesktop-sdk.gitlab.io/documentation/) | 26.08 | Flatpak SDK and platform libraries | Per component |
 | [libmpv](https://github.com/mpv-player/mpv/blob/master/Copyright) | 0.42.0 | Player client and OpenGL rendering APIs | GPL-2.0-or-later by default |
-| [FFmpeg](https://ffmpeg.org/legal.html) | Pending runtime and build verification | Required local demuxers and decoders | LGPL-2.1-or-later by default, build-dependent |
+| [FFmpeg](https://ffmpeg.org/legal.html) | 9.1 candidate | Required local demuxers and decoders | LGPL-2.1-or-later by default, build-dependent |
 | [libass](https://github.com/libass/libass) | Runtime-compatible | Subtitle rendering | ISC |
 | [libplacebo](https://github.com/haasn/libplacebo) | Runtime-compatible | Video processing | LGPL-2.1-or-later |
 | [libva](https://github.com/intel/libva) | Runtime-compatible | VA-API | MIT |
@@ -22,6 +22,27 @@ These are candidates from the implementation brief. Verify release availability,
 | [FreeType](https://freetype.org/), [HarfBuzz](https://github.com/harfbuzz/harfbuzz) and [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) | Runtime-compatible | Fonts and text shaping | FreeType License OR GPL-2.0-or-later, HarfBuzz MIT-style, Fontconfig MIT-style |
 
 Prefer maintained runtime libraries. Record the resolved versions, build options and licence notices before distributing binaries.
+
+## Freedesktop SDK 26.08 native inventory
+
+On 10 December 2026, upstream listed MPV 0.42.0 and FFmpeg 9.1 as the latest stable releases. The MPV release requires libass, libplacebo and six FFmpeg libraries. ABI verification and component selection are pending. [MPV release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [MPV Meson dependencies](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build) · [FFmpeg releases](https://ffmpeg.org/download.html)
+
+The x86-64 SDK commit `70c90e913d4355dc4295e354e5ea9e163317782fbbf9795ece52f96079637dce` reported the following `pkg-config` versions. [Installed SDK inventory](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
+
+| Module | Version |
+| --- | --- |
+| libavcodec | 62.28.104 |
+| libavfilter | 11.14.104 |
+| libavformat | 62.12.104 |
+| libavutil | 60.26.104 |
+| libass, libplacebo | Unavailable |
+| libva | 1.24.0 |
+| egl, gl | 26.3.1 |
+| wayland-client | 1.26.0 |
+| wayland-protocols | 1.50 |
+| libpulse | 17.0-dirty |
+
+The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.264 and HEVC decoders in its base build. The native build needs those decoders to satisfy the playback allowlist. [FFmpeg source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml) · [SDK codec configuration](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst)
 
 ## Verified Rust dependency resolution
 
