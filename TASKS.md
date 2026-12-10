@@ -24,25 +24,25 @@ Execute tasks in order. Verify each task before continuing.
 
 - [x] **T010.** Verify the latest stable Rust compiler.
 
-- [ ] **T011.** Pin the compiler in `rust-toolchain.toml`.
+- [x] **T011.** Pin the compiler in `rust-toolchain.toml`.
 
-- [ ] **T012.** Create a Cargo workspace using Rust edition 2024.
+- [x] **T012.** Create a Cargo workspace using Rust edition 2024.
 
-- [ ] **T013.** Create separate launcher and player packages.
+- [x] **T013.** Create separate launcher and player packages.
 
-- [ ] **T014.** Create a small shared IPC package containing no GUI or multimedia dependencies.
+- [x] **T014.** Create a small shared IPC package containing no GUI or multimedia dependencies.
 
-- [ ] **T015.** Configure compilation warnings and Clippy.
+- [x] **T015.** Configure compilation warnings and Clippy.
 
-- [ ] **T016.** Create `.gitignore`, excluding build artifacts, temporary files and test media that should not enter source control.
+- [x] **T016.** Create `.gitignore`, excluding build artifacts, temporary files and test media that should not enter source control.
 
-- [ ] **T017.** Compile both empty executables and run initial tests.
+- [x] **T017.** Compile both empty executables and run initial tests.
 
 **Phase completion requirement:** Two independent executables compile without warnings. No multimedia dependencies have been introduced.
 
 ## **Phase 2 — Source code organisation**
 
-- [ ] **T018.** Establish the following initial directory structure:
+- [x] **T018.** Establish the following initial directory structure:
 
 ```
 project/
@@ -84,21 +84,21 @@ project/
 └── tools/
 ```
 
-- [ ] **T019.** Add modules only when their functionality is implemented.
+- [x] **T019.** Add modules only when their functionality is implemented.
 
-- [ ] **T020.** Ensure that the protocol package uses only the standard library unless a justified system-call dependency becomes necessary.
+- [x] **T020.** Ensure that the protocol package uses only the standard library unless a justified system-call dependency becomes necessary.
 
-- [ ] **T021.** Ensure that the launcher does not depend on the player package.
+- [x] **T021.** Ensure that the launcher does not depend on the player package.
 
-- [ ] **T022.** Ensure that the player does not depend on the launcher package.
+- [x] **T022.** Ensure that the player does not depend on the launcher package.
 
-- [ ] **T023.** Define explicit ownership of files, descriptors, MPV handles and GPU resources.
+- [x] **T023.** Define explicit ownership of files, descriptors, MPV handles and GPU resources.
 
-- [ ] **T024.** Define small typed error enums using standard Rust error handling.
+- [x] **T024.** Define small typed error enums using standard Rust error handling. The initial entry points have no fallible operations. Add each enum with its first caller.
 
-- [ ] **T025.** Keep application entry points small.
+- [x] **T025.** Keep application entry points small.
 
-- [ ] **T026.** Review the architecture for unnecessary layers and remove them.
+- [x] **T026.** Review the architecture for unnecessary layers and remove them.
 
 ## **Phase 3 — Dependency configuration**
 
