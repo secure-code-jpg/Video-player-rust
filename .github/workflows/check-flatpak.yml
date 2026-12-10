@@ -20,7 +20,7 @@ jobs:
                   sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
                   sudo apt-get update
                   sudo apt-get build-dep -y flatpak
-                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston meson ninja-build
+                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils elfutils appstream weston meson ninja-build python3-dbus python3-gi
                   git clone --depth 1 --branch 1.18.6 --recurse-submodules --shallow-submodules https://github.com/flatpak/flatpak.git "$RUNNER_TEMP/flatpak"
                   cd "$RUNNER_TEMP/flatpak"
                   test "$(git rev-parse HEAD)" = 7a986ba376d9e2fd8857b0afcdf5d171ef733b1f
@@ -58,9 +58,10 @@ jobs:
                   cd "$RUNNER_TEMP/source"
                   desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
                   appstreamcli validate --no-net flatpak/io.github.secure_code_jpg.VideoPlayer.metainfo.xml
-            - name: Verify the installed worker sends Ready over its inherited socket
+            - name: Verify a chooser request forwards a descriptor to a fresh Flatpak worker
               run: |
                   cd "$RUNNER_TEMP/source"
+                  cp tools/filechooser-test-worker.rs crates/player/src/main.rs
                   export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-runtime"
                   install -d -m0700 "$XDG_RUNTIME_DIR"
                   unset DISPLAY
@@ -89,19 +90,23 @@ jobs:
                   PY
                   weston --backend=headless --renderer=pixman --socket="$WAYLAND_DISPLAY" --idle-time=0 --log="$RUNNER_TEMP/weston.log" &
                   weston_pid=$!
-                  python3 -m http.server 47852 --bind 127.0.0.1 --directory "$RUNNER_TEMP/wayland-runtime" > "$RUNNER_TEMP/listener.log" 2>&1 &
-                  listener_pid=$!
-                  trap 'kill "$weston_pid" "$listener_pid" 2>/dev/null || true' EXIT
+                  /usr/bin/python3 tools/filechooser-test-portal.py > "$RUNNER_TEMP/chooser.log" 2>&1 &
+                  chooser_pid=$!
+                  trap 'kill "$weston_pid" "$chooser_pid" 2>/dev/null || true' EXIT
                   for attempt in {1..100}; do
-                      curl --fail --silent http://127.0.0.1:47852/ > /dev/null && break
+                      grep -Fq 'FileChooser fixture ready' "$RUNNER_TEMP/chooser.log" && break
                       sleep 0.1
                   done
-                  curl --fail --silent http://127.0.0.1:47852/ > /dev/null
+                  grep -F 'FileChooser fixture ready' "$RUNNER_TEMP/chooser.log"
                   for attempt in {1..100}; do
                       test ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || break
                       sleep 0.1
                   done
                   test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
                   flatpak run --user --command=sh "$app_id" -c 'test -z "$DISPLAY" && test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && test -x /app/bin/player'
-                  timeout 20s flatpak run --user "$app_id"
+                  timeout 25s flatpak run --user --command=sh "$app_id" -eu -c '
+                      printf "%s\n" "selected descriptor" > /tmp/video-player-chooser-fixture.mkv
+                      exec /app/bin/launcher
+                  ' 2>&1 | tee "$RUNNER_TEMP/selection.log"
+                  grep -Fx VIDEO_PLAYER_SELECTED_DESCRIPTOR "$RUNNER_TEMP/selection.log"
                   PROBE
