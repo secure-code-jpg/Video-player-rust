@@ -1,0 +1,87 @@
+{
+    "app-id": "io.github.secure_code_jpg.VideoPlayer",
+    "runtime": "org.freedesktop.Platform",
+    "runtime-version": "26.08",
+    "sdk": "org.freedesktop.Sdk",
+    "command": "launcher",
+    "finish-args": [
+        "--socket=wayland",
+        "--socket=pulseaudio",
+        "--device=dri"
+    ],
+    "modules": [
+        {
+            "name": "video-player",
+            "buildsystem": "simple",
+            "build-options": {
+                "env": {
+                    "CARGO_NET_OFFLINE": "true"
+                }
+            },
+            "build-commands": [
+                "test \"$FLATPAK_ARCH\" = x86_64",
+                "toolchain/rustc/install.sh --prefix=\"$PWD/.rust\" --disable-ldconfig",
+                "toolchain/cargo/install.sh --prefix=\"$PWD/.rust\" --disable-ldconfig",
+                "toolchain/rust-std/install.sh --prefix=\"$PWD/.rust\" --disable-ldconfig",
+                "export PATH=\"$PWD/.rust/bin:$PATH\"",
+                "test \"$(rustc --version | cut -d ' ' -f 2)\" = '1.100.1'",
+                "cargo build --workspace --release --locked --offline",
+                "install -Dm0755 target/release/launcher \"$FLATPAK_DEST/bin/launcher\"",
+                "install -Dm0755 target/release/player \"$FLATPAK_DEST/bin/player\"",
+                "install -Dm0644 \"$FLATPAK_ID.desktop\" \"$FLATPAK_DEST/share/applications/$FLATPAK_ID.desktop\"",
+                "install -Dm0644 LICENSE \"$FLATPAK_DEST/share/licenses/$FLATPAK_ID/LICENSE\""
+            ],
+            "sources": [
+                {
+                    "type": "dir",
+                    "path": "../crates",
+                    "dest": "crates"
+                },
+                {
+                    "type": "file",
+                    "path": "../Cargo.toml"
+                },
+                {
+                    "type": "file",
+                    "path": "../Cargo.lock"
+                },
+                {
+                    "type": "file",
+                    "path": "../LICENSE"
+                },
+                {
+                    "type": "file",
+                    "path": "io.github.secure_code_jpg.VideoPlayer.desktop"
+                },
+                "cargo-sources.json",
+                {
+                    "type": "archive",
+                    "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+                    "sha256": "e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e",
+                    "dest": "toolchain/rustc",
+                    "only-arches": [
+                        "x86_64"
+                    ]
+                },
+                {
+                    "type": "archive",
+                    "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+                    "sha256": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
+                    "dest": "toolchain/cargo",
+                    "only-arches": [
+                        "x86_64"
+                    ]
+                },
+                {
+                    "type": "archive",
+                    "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+                    "sha256": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1",
+                    "dest": "toolchain/rust-std",
+                    "only-arches": [
+                        "x86_64"
+                    ]
+                }
+            ]
+        }
+    ]
+}

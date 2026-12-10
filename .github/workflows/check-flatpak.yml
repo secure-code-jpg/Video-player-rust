@@ -1,0 +1,36 @@
+name: Check Flatpak scaffold
+
+on:
+    push:
+        branches: [codex/verify-flatpak]
+
+permissions: {}
+
+jobs:
+    verify:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - name: Fetch the exact source revision
+              run: |
+                  git clone --no-tags --single-branch --branch codex/verify-flatpak https://github.com/secure-code-jpg/Video-player-rust.git "$RUNNER_TEMP/source"
+                  git -C "$RUNNER_TEMP/source" checkout --detach "$GITHUB_SHA"
+            - name: Install Flatpak tooling
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon desktop-file-utils
+            - name: T049–T059 Validate packaging inputs
+              run: |
+                  cd "$RUNNER_TEMP/source"
+                  desktop-file-validate flatpak/io.github.secure_code_jpg.VideoPlayer.desktop
+                  flatpak-builder --show-manifest flatpak/io.github.secure_code_jpg.VideoPlayer.json > "$RUNNER_TEMP/expanded-manifest.json"
+                  python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["command"]=="launcher"; assert set(p["finish-args"])=={"--socket=wayland","--socket=pulseaudio","--device=dri"}' "$RUNNER_TEMP/expanded-manifest.json"
+            - name: Compile the packaging scaffold inside the SDK
+              run: |
+                  cd "$RUNNER_TEMP/source"
+                  dbus-run-session -- bash -euo pipefail <<'PROBE'
+                  flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+                  flatpak-builder --user --install-deps-from=flathub --arch=x86_64 --disable-rofiles-fuse --disable-appstream "$RUNNER_TEMP/build" flatpak/io.github.secure_code_jpg.VideoPlayer.json
+                  test -x "$RUNNER_TEMP/build/files/bin/launcher"
+                  test -x "$RUNNER_TEMP/build/files/bin/player"
+                  PROBE

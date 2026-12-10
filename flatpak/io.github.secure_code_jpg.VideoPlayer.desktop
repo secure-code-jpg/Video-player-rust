@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Video Player
+Comment=Play local videos
+Exec=launcher
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;
