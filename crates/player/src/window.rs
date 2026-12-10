@@ -51,7 +51,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     .as_deref()
                     .filter(|_| creation.gl.is_some())
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
-                let mut render = mpv::open_window_context(display.display, resolver)?;
+                let render = mpv::open_window_context(display.display, resolver)?;
                 let has_video = false;
 
                 let endpoint = control.as_fd().try_clone_to_owned()?;
