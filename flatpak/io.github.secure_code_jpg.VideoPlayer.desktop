@@ -3,6 +3,6 @@ Type=Application
 Name=Video Player
 Comment=Play local videos
 Exec=launcher
-Icon=video-x-generic
+Icon=io.github.secure_code_jpg.VideoPlayer
 Terminal=false
 Categories=AudioVideo;Video;
