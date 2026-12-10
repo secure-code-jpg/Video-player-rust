@@ -2,16 +2,24 @@
 
 mod ffi;
 
-use std::{io, os::fd::AsFd};
+use std::{
+    ffi::CString,
+    fs::File,
+    io,
+    os::fd::{AsFd, AsRawFd},
+};
 
 use protocol::{Incoming, Message, Sender};
 use rustix::{
     event::{PollFd, PollFlags, poll},
+    fs::{Mode, OFlags, open},
     io::Errno,
 };
 
 pub(crate) struct Mpv {
+    // The client must stop using the descriptor before Rust closes it.
     client: ffi::Client,
+    media: Option<File>,
 }
 
 impl Mpv {
@@ -28,11 +36,51 @@ impl Mpv {
             (c"input-vo-keyboard", c"no"),
             (c"save-position-on-quit", c"no"),
             (c"cache-on-disk", c"no"),
+            (c"demuxer", c"lavf"),
+            (c"demuxer-lavf-o", c"format_whitelist=[mov,matroska]"),
+            // The rendering and audio paths are introduced in later phases.
+            (c"vo", c"null"),
+            (c"ao", c"null"),
         ] {
             client.set_startup_option(name, value)?;
         }
         client.initialize()?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            media: None,
+        })
+    }
+
+    /// Reopen the trusted launcher's fixed inherited slot before libmpv opens any FDs.
+    pub(crate) fn inherited_video() -> io::Result<Option<File>> {
+        let path = format!("/proc/self/fd/{}", protocol::VIDEO_FD);
+        let descriptor = match open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(descriptor) => descriptor,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let file = File::from(descriptor);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a regular video file.",
+            ));
+        }
+        Ok(Some(file))
+    }
+
+    pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
+        if self.media.is_some() {
+            return Err(io::Error::other("The worker already has a video."));
+        }
+        let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
+        self.client.load(&uri)?;
+        self.media = Some(media);
+        Ok(())
     }
 
     /// Wait for launcher shutdown or native events without a polling timer.
@@ -79,7 +127,7 @@ impl Mpv {
                 loop {
                     match self.client.next_event()? {
                         ffi::Event::Empty => break,
-                        ffi::Event::Shutdown => {
+                        ffi::Event::Shutdown | ffi::Event::EndOfFile => {
                             protocol::send_control(&control, Message::Closing, None)?;
                             return Ok(());
                         }

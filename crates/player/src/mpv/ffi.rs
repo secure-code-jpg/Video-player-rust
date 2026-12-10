@@ -15,6 +15,18 @@ use rustix::event::{EventfdFlags, eventfd};
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
+const MPV_EVENT_END_FILE: c_uint = 7;
+const MPV_END_FILE_REASON_EOF: c_uint = 0;
+const MPV_END_FILE_REASON_ERROR: c_uint = 4;
+
+#[repr(C)]
+struct EndFile {
+    reason: c_uint,
+    error: c_int,
+    playlist_entry_id: i64,
+    playlist_insert_id: i64,
+    playlist_insert_num_entries: c_int,
+}
 
 const CLIENT_API_VERSION: c_ulong = (2 << 16) | 6;
 
@@ -34,6 +46,7 @@ struct MpvEvent {
 pub(super) enum Event {
     Empty,
     Shutdown,
+    EndOfFile,
     Other,
 }
 
@@ -153,14 +166,26 @@ impl Client {
     }
 
     pub(super) fn stop(&mut self) -> io::Result<()> {
-        let args = [c"stop".as_ptr(), ptr::null()];
-        // SAFETY: The command array ends in a null pointer and the sole
-        // argument is a static, NUL-terminated string.
+        self.command([c"stop".as_ptr(), ptr::null()], "Could not stop libmpv")
+    }
+
+    pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
+        self.command(
+            [c"loadfile".as_ptr(), uri.as_ptr(), ptr::null()],
+            "Could not load the selected video",
+        )
+    }
+
+    fn command<const COUNT: usize>(
+        &mut self,
+        args: [*const c_char; COUNT],
+        failure: &'static str,
+    ) -> io::Result<()> {
+        // SAFETY: Both callers supply a null-terminated array of valid C strings.
+        // libmpv copies the arguments before returning from this synchronous call.
         let result = unsafe { mpv_command(self.handle.as_ptr(), args.as_ptr()) };
         if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not stop libmpv ({result})."
-            )));
+            return Err(io::Error::other(format!("{failure} ({result}).")));
         }
         Ok(())
     }
@@ -170,18 +195,28 @@ impl Client {
     }
 
     pub(super) fn next_event(&mut self) -> io::Result<Event> {
-        // SAFETY: This client is the sole event consumer. Copy the event ID
-        // immediately, before any subsequent call can invalidate the pointer.
-        let event_id = unsafe {
-            mpv_wait_event(self.handle.as_ptr(), 0.0)
-                .as_ref()
-                .map(|event| event.event_id)
-        };
-        match event_id {
-            Some(MPV_EVENT_NONE) => Ok(Event::Empty),
-            Some(MPV_EVENT_SHUTDOWN) => Ok(Event::Shutdown),
-            Some(_) => Ok(Event::Other),
-            None => Err(io::Error::other("libmpv returned a null event.")),
+        // SAFETY: This client is the sole event consumer. The result remains
+        // live until the next event call, and no reference escapes this method.
+        let event = unsafe { mpv_wait_event(self.handle.as_ptr(), 0.0).as_ref() }
+            .ok_or_else(|| io::Error::other("libmpv returned a null event."))?;
+        match event.event_id {
+            MPV_EVENT_NONE => Ok(Event::Empty),
+            MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
+            MPV_EVENT_END_FILE => {
+                // SAFETY: The pinned API specifies EndFile as the data type
+                // for this event ID. The data shares the event's lifetime.
+                let end = unsafe { event.data.cast::<EndFile>().as_ref() }
+                    .ok_or_else(|| io::Error::other("libmpv returned no end-of-file data."))?;
+                match end.reason {
+                    MPV_END_FILE_REASON_EOF => Ok(Event::EndOfFile),
+                    MPV_END_FILE_REASON_ERROR => Err(io::Error::other(format!(
+                        "The selected video could not be played ({}).",
+                        end.error
+                    ))),
+                    _ => Err(io::Error::other("Unexpected end of video.")),
+                }
+            }
+            _ => Ok(Event::Other),
         }
     }
 }

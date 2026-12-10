@@ -459,13 +459,13 @@ GitHub+1
 
 - [x] **T134.** Implement safe MPV initialisation.
 
-- [ ] **T135.** Implement typed property access and fixed command wrappers.
+- [x] **T135.** Implement typed property access and fixed command wrappers.
 
-- [ ] **T136.** Implement MPV event handling without busy polling.
+- [x] **T136.** Implement MPV event handling without busy polling.
 
-- [ ] **T137.** Implement callback registration with correct lifetime management.
+- [x] **T137.** Implement callback registration with correct lifetime management.
 
-- [ ] **T138.** Prevent Rust panics from crossing the C ABI boundary.
+- [x] **T138.** Prevent Rust panics from crossing the C ABI boundary.
 
 - [ ] **T139.** Handle MPV error codes without exposing arbitrary native error text to the trusted launcher.
 
@@ -488,6 +488,8 @@ mpv+1
 The installed libmpv 0.42.0 headers report client API 2.6. A C compile check matched the five startup and teardown declarations. The Rust client treats the native handle as opaque, owns it exclusively and terminates it on drop. The Flatpak enables `player/native-mpv` and initializes the client after worker confinement, before Ready. The installed worker fixture initialized, destroyed and recreated the client under confinement, then passed the descriptor delivery, write isolation and mounted document-portal checks. Playback failure testing remains under T143. [Installed Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48577690078)
 
 In the pinned build, MPV compiles out `load-scripts` when Lua, JavaScript and C plugins are disabled. The `osc` and `ytdl` options require Lua and are also compiled out. The worker applies the remaining listed options and treats rejection as a startup failure. [MPV option definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/options/options.c)
+
+The worker blocks on the private control socket and a nonblocking Linux event counter. The libmpv callback only signals the counter. Rust catches callback panics and unregisters the callback before releasing its state. The idle-state property and stop command use fixed typed wrappers. The installed fixture verified startup, launcher disconnect and explicit control shutdown. [Event-loop verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48581888201)
 
 ### **MPV security configuration**
 
