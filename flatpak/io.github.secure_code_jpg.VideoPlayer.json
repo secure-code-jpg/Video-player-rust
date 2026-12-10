@@ -102,6 +102,45 @@
             ]
         },
         {
+            "name": "hwdata",
+            "buildsystem": "simple",
+            "build-commands": [
+                "./configure --prefix=/app --disable-blacklist",
+                "make install"
+            ],
+            "cleanup": [
+                "*"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "archive-type": "tar-gzip",
+                    "url": "https://codeload.github.com/vcrhonek/hwdata/tar.gz/refs/tags/v0.414",
+                    "sha256": "553944a95d4ffedab13745a16a9fa552394f05b273b4a8318b11b0d456b23159"
+                }
+            ]
+        },
+        {
+            "name": "libdisplay-info",
+            "buildsystem": "meson",
+            "config-opts": [
+                "--wrap-mode=nodownload"
+            ],
+            "cleanup": [
+                "/bin/di-edid-decode"
+            ],
+            "sources": [
+                {
+                    "type": "archive",
+                    "url": "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/0.4.0/downloads/libdisplay-info-0.4.0.tar.xz",
+                    "sha256": "43b180baa143e2035654759d84e2b2f5ee77d5fe817c423838c7fe59c0d68459"
+                }
+            ],
+            "post-install": [
+                "install -Dm0644 ../LICENSE \"$FLATPAK_DEST/share/licenses/libdisplay-info/LICENSE\""
+            ]
+        },
+        {
             "name": "libmpv",
             "buildsystem": "meson",
             "config-opts": [
