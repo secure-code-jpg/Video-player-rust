@@ -38,6 +38,8 @@ impl Mpv {
             (c"cache-on-disk", c"no"),
             (c"demuxer", c"lavf"),
             (c"demuxer-lavf-o", c"format_whitelist=[mov,matroska]"),
+            (c"vd", c"hevc,libdav1d,av1"),
+            (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
             // The rendering and audio paths are introduced in later phases.
             (c"vo", c"null"),
             (c"ao", c"null"),

@@ -88,7 +88,18 @@
                 "--disable-muxers",
                 "--disable-protocols",
                 "--enable-protocol=file,pipe,fd",
-                "--enable-vaapi"
+                "--enable-vaapi",
+                "--enable-libdav1d",
+                "--disable-decoders",
+                "--enable-decoder=hevc,av1,libdav1d,aac,mp3,mp3float,opus,flac,ac3,subrip,ass",
+                "--disable-demuxers",
+                "--enable-demuxer=mov,matroska,ass,srt",
+                "--disable-parsers",
+                "--enable-parser=hevc,av1,aac,mpegaudio,opus,flac,ac3",
+                "--disable-hwaccels",
+                "--enable-hwaccel=hevc_vaapi,av1_vaapi",
+                "--disable-filters",
+                "--enable-filter=aformat,aresample,atempo,format,scale"
             ],
             "sources": [
                 {
