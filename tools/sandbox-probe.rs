@@ -5,19 +5,19 @@ use std::{
     net::{SocketAddr, TcpStream},
     os::{
         linux::net::SocketAddrExt,
-        unix::{net::{SocketAddr as UnixAddress, UnixStream}, process::CommandExt},
+        unix::net::{SocketAddr as UnixAddress, UnixStream},
     },
     path::PathBuf,
-    process::Command,
     time::Duration,
 };
 
 fn main() -> io::Result<()> {
     let selected = fs::read("/proc/self/fd/9")?;
     let hold = selected == b"selected descriptor\nhold\n";
-    let ignore_term = selected == b"selected descriptor\nignore-term\n";
+    let graceful = selected == b"selected descriptor\ngraceful\n";
+    let ignore_control = selected == b"selected descriptor\nignore-control\n";
     assert!(
-        hold || ignore_term || selected == b"selected descriptor\n",
+        hold || graceful || ignore_control || selected == b"selected descriptor\n",
         "the explicitly forwarded descriptor was not readable",
     );
     assert!(
@@ -45,10 +45,16 @@ fn main() -> io::Result<()> {
         TcpStream::connect_timeout(&host_listener, Duration::from_secs(1)).is_err(),
         "the child could connect to the parent network namespace",
     );
-    if ignore_term {
-        return Err(Command::new("/usr/bin/sh")
-            .args(["-c", "trap '' TERM; exec /usr/bin/sleep 60"])
-            .exec());
+    protocol::validate_control_socket(io::stdin())?;
+    if graceful {
+        let mut message = [0];
+        assert_eq!(io::Read::read(&mut io::stdin(), &mut message)?, 0);
+        eprintln!("VIDEO_PLAYER_WORKER_CONTROL_EOF");
+        return Ok(());
+    }
+    if ignore_control {
+        std::thread::sleep(Duration::from_secs(60));
+        return Err(io::Error::other("the worker survived forced termination"));
     }
     if hold {
         eprintln!("VIDEO_PLAYER_WORKER_READY");
