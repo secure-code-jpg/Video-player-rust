@@ -590,6 +590,15 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [ ] **T156.** Verify hardware decoding using MPV properties and host-side Intel GPU monitoring.
 
+  **Known problem — hardware decoding appears inactive (11 December 2026).** Prioritize this unresolved task before T157–T159 or performance tuning.
+
+  - Environment: Secureblue, native Wayland, Intel Meteor Lake-P (8086:7d45), i915, Freedesktop Flatpak runtime 26.08. Host Intel iHD 26.4.0 and standalone Flatpak VaInfo (iHD 26.3.5) initialize successfully. HEVC Main10 and AV1 hardware decode profiles are advertised. The app sandbox exposes the render node with read/write access checks passing and contains the Intel driver library.
+  - Host FFmpeg successfully decoded a 1080p HEVC Main10 sample using VA-API for 20 seconds (480 output frames, zero decode errors). This does not verify the player's decoding path.
+  - During maintainer-confirmed active playback, eight samples from an 8.566-second Intel GPU monitoring recording reported 0.00% device Video engine activity despite Render/3D activity (18.07–26.48%). Two additional complete per-client JSON samples also reported 0.00% Video activity for the player and device. Software decoding is strongly suspected, not directly confirmed.
+  - Current implementation requests `hwdec=vaapi` in `crates/player/src/mpv/mod.rs`; `crates/player/src/mpv/ffi.rs` observes `hwdec-current`, and `crates/player/src/window.rs` displays a software-decoding indicator. The actual property value and initialization/fallback reason have not been captured. Inspect these files, the Flatpak libmpv/FFmpeg build configuration, and the worker's GPU/EGL setup.
+  - Next action: capture the actual `hwdec-current` value and relevant libmpv decoder/VA-API/EGL diagnostics during playback. Identify the failure before changing hardware-decoding settings. Make the smallest corrective change, build and test the Flatpak, and repeat host GPU monitoring on the same HEVC sample. Preserve confinement, codec restrictions, and the existing descriptor-based media handoff; do not add dependencies or permissions without demonstrated need.
+  - Completion criteria: demonstrate active hardware decoding via MPV properties and corresponding Intel Video engine activity during playback. Record reproducible evidence. Keep T157 (direct/zero-copy interoperability) and T158 (controlled software fallback) independently unchecked until tested. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).
+
 - [ ] **T157.** Verify direct GPU interoperability before claiming zero-copy playback.
 
 - [ ] **T158.** Implement software decoding fallback with a small user-visible status when hardware decoding is unavailable.
@@ -603,7 +612,7 @@ Flatpak documentation+1
 
 
 
-The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver access, hardware decoding, and zero-copy checks still require an Intel test system. [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
+The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver availability and app-sandbox DRM permission checks have since been recorded (T152–T153). Actual hardware decoding is not demonstrated on the tested Intel system; see the unresolved T156 problem above. Zero-copy remains unverified. [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
 
 ### **Proposed playback configuration**
 
