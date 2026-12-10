@@ -3,15 +3,19 @@
 use std::{
     env, fs, io,
     net::{SocketAddr, TcpStream},
-    os::unix::net::UnixStream,
+    os::{
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr as UnixAddress, UnixStream},
+    },
     path::PathBuf,
     time::Duration,
 };
 
 fn main() -> io::Result<()> {
-    assert_eq!(
-        fs::read("/proc/self/fd/9")?,
-        b"selected descriptor\n",
+    let selected = fs::read("/proc/self/fd/9")?;
+    let hold = selected == b"selected descriptor\nhold\n";
+    assert!(
+        hold || selected == b"selected descriptor\n",
         "the explicitly forwarded descriptor was not readable",
     );
     assert!(
@@ -22,10 +26,11 @@ fn main() -> io::Result<()> {
         env::var_os("VIDEO_PLAYER_PRIVATE_SENTINEL").is_none(),
         "an arbitrary launcher variable reached the worker",
     );
-    assert!(
-        env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none(),
-        "the child received a session bus address",
-    );
+    if let Ok(addresses) = env::var("DBUS_SESSION_BUS_ADDRESS") {
+        for address in addresses.split(';') {
+            assert!(check_bus_socket(address)?.is_err(), "the child reached its session bus");
+        }
+    }
     let runtime_dir = env::var_os("XDG_RUNTIME_DIR").expect("worker runtime directory");
     let display = env::var_os("WAYLAND_DISPLAY").expect("worker Wayland display");
     UnixStream::connect(PathBuf::from(&runtime_dir).join(display))?;
@@ -38,5 +43,25 @@ fn main() -> io::Result<()> {
         TcpStream::connect_timeout(&host_listener, Duration::from_secs(1)).is_err(),
         "the child could connect to the parent network namespace",
     );
+    if hold {
+        eprintln!("VIDEO_PLAYER_WORKER_READY");
+        std::thread::sleep(Duration::from_secs(60));
+        return Err(io::Error::other("the worker outlived its launcher"));
+    }
     Ok(())
+}
+
+fn check_bus_socket(address: &str) -> io::Result<io::Result<UnixStream>> {
+    let endpoint = address.split(',').next().unwrap_or_default();
+    if endpoint.contains('%') {
+        return Err(io::Error::other("unexpected escaped runner bus address"));
+    }
+    if let Some(path) = endpoint.strip_prefix("unix:path=") {
+        return Ok(UnixStream::connect(path));
+    }
+    if let Some(name) = endpoint.strip_prefix("unix:abstract=") {
+        let address = UnixAddress::from_abstract_name(name.as_bytes())?;
+        return Ok(UnixStream::connect_addr(&address));
+    }
+    Err(io::Error::other("unexpected runner bus address transport"))
 }
