@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"] }
+protocol = { path = "../protocol" }

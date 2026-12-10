@@ -1189,6 +1189,7 @@ dependencies = [
 name = "launcher"
 version = "0.1.0"
 dependencies = [
+ "protocol",
  "rustix 1.1.6",
  "url",
  "zbus",
@@ -1859,6 +1860,7 @@ name = "player"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "protocol",
 ]
 
 [[package]]
@@ -1948,6 +1950,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "protocol"
 version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+]
 
 [[package]]
 name = "pxfm"

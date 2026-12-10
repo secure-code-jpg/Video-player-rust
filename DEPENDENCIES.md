@@ -26,7 +26,7 @@ Prefer maintained runtime libraries. Record the resolved versions, build options
 
 The launcher pins `zbus` 6.6.0 with `default-rt` and `proxy`, `url` 2.5.9 with `std`, and `rustix` 1.1.6 with `fs` and `std`. All disable default features. The zbus runtime enables Unix and TCP transport support upstream. The launcher must use the Unix session bus, and the Flatpak must deny runtime network access. The launcher uses the already resolved `zruntime` 0.2.4 directly with its `runtime` and `helper` features to enforce startup and shutdown deadlines on the same runtime as zbus. This adds no crate to the resolved dependency set.
 
-The player pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses only the standard library.
+The player pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses the standard library and the existing rustix 1.1.6 crate with `net` and `std` enabled. Rustix creates and inspects the unnamed Unix sequenced-packet sockets without unsafe code in the application.
 
 [Cargo.lock](Cargo.lock) records all 333 resolved packages and registry checksums. The lockfile includes optional and cross-platform packages. The Linux feature tree and compiler artifacts showed no active clipboard, browser-link, X11, WGPU or ashpd dependencies. The duplicate report identified upstream requirements for different `rustix`, `thiserror` and `thiserror-impl` versions. Their upstream version constraints govern resolution.
 

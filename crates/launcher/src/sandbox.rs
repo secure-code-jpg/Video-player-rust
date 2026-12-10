@@ -1,6 +1,8 @@
 //! Access to the Flatpak Spawn portal over the sandbox's filtered session bus.
 
-use std::{collections::HashMap, fmt, future::poll_fn, path::Path, pin::Pin, time::Duration};
+use std::{
+    collections::HashMap, fmt, future::poll_fn, os::fd::AsFd, path::Path, pin::Pin, time::Duration,
+};
 
 use zbus::{
     Address, Connection, Fd, Variant, address::Transport, connection::Builder,
@@ -21,7 +23,6 @@ const NOTIFY_START: u32 = 64;
 const SHARE_DISPLAY: u32 = 1;
 const SHARE_SOUND: u32 = 2;
 const SHARE_GPU: u32 = 4;
-const SIGTERM: u32 = 15;
 const SIGKILL: u32 = 9;
 
 #[zbus::proxy(
@@ -57,6 +58,7 @@ pub(crate) enum Error {
     UnsupportedPortal(u32),
     Portal(zbus::Error),
     Runtime(std::io::Error),
+    ControlSocket(std::io::Error),
     StartupTimedOut,
     PortalDisconnected,
     PlayerExited(u32),
@@ -78,6 +80,7 @@ impl fmt::Display for Error {
             }
             Self::Portal(error) => write!(formatter, "Flatpak Spawn portal error: {error}"),
             Self::Runtime(error) => write!(formatter, "Launcher runtime error: {error}"),
+            Self::ControlSocket(error) => write!(formatter, "Control socket error: {error}"),
             Self::StartupTimedOut => {
                 formatter.write_str("The sandboxed player did not start in time.")
             }
@@ -133,7 +136,12 @@ pub(crate) async fn run() -> Result<(), Error> {
 
     // Subscribe before spawning so a fast exit cannot race signal registration.
     let mut signals = portal.inner().receive_all_signals().await?;
-    let pid = spawn_player(&portal, &HashMap::new()).await?;
+    let (control, worker_control) =
+        protocol::control_socket_pair().map_err(Error::ControlSocket)?;
+    let descriptors = HashMap::from([(protocol::CONTROL_FD, Fd::Borrowed(worker_control.as_fd()))]);
+    let pid = spawn_player(&portal, &descriptors).await?;
+    drop(descriptors);
+    drop(worker_control);
     match runtime
         .timeout(STARTUP_TIMEOUT, player_event(&mut signals, pid))
         .await
@@ -142,6 +150,7 @@ pub(crate) async fn run() -> Result<(), Error> {
         Ok(Ok(PlayerEvent::Exited(status))) => exit_result(status),
         Ok(Err(error)) => Err(error),
         Err(_) => {
+            drop(control);
             stop_player(&portal, &mut signals, pid, &runtime).await;
             Err(Error::StartupTimedOut)
         }
@@ -221,7 +230,6 @@ async fn stop_player(
     pid: u32,
     runtime: &SharedRuntime,
 ) {
-    let _ = portal.spawn_signal(pid, SIGTERM, true).await;
     if !matches!(
         runtime
             .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
