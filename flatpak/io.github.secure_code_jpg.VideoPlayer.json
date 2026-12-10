@@ -177,7 +177,8 @@
             "buildsystem": "simple",
             "build-options": {
                 "env": {
-                    "CARGO_NET_OFFLINE": "true"
+                    "CARGO_NET_OFFLINE": "true",
+                    "RUSTFLAGS": "-L native=/app/lib"
                 }
             },
             "build-commands": [
