@@ -53,6 +53,7 @@ trait Flatpak {
 pub(crate) enum Error {
     OutsideFlatpak,
     InvalidSessionBus,
+    InvalidWaylandDisplay,
     UnsupportedPortal(u32),
     Portal(zbus::Error),
     Runtime(std::io::Error),
@@ -66,6 +67,9 @@ impl fmt::Display for Error {
         match self {
             Self::OutsideFlatpak => formatter.write_str("Run the launcher through Flatpak."),
             Self::InvalidSessionBus => formatter.write_str("The Unix session bus is unavailable."),
+            Self::InvalidWaylandDisplay => {
+                formatter.write_str("The Wayland display is unavailable.")
+            }
             Self::UnsupportedPortal(version) => {
                 write!(
                     formatter,
@@ -144,7 +148,12 @@ pub(crate) async fn run() -> Result<(), Error> {
     }
 }
 
-async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> zbus::Result<u32> {
+async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> Result<u32, Error> {
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_owned());
+    if !display.starts_with("wayland-") || display.contains('/') {
+        return Err(Error::InvalidWaylandDisplay);
+    }
+    let environment = HashMap::from([("LANG", "C.UTF-8"), ("WAYLAND_DISPLAY", display.as_str())]);
     let argv = [c"/app/bin/player".to_bytes_with_nul()];
     let options = HashMap::from([(
         "sandbox-flags",
@@ -155,11 +164,12 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
             c"/".to_bytes_with_nul(),
             &argv,
             fds,
-            &HashMap::from([("LANG", "C.UTF-8")]),
+            &environment,
             CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS | NOTIFY_START,
             &options,
         )
         .await
+        .map_err(Error::from)
 }
 
 enum PlayerEvent {
