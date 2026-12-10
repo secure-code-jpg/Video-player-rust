@@ -2,7 +2,7 @@
 
 mod ffi;
 
-pub(crate) use ffi::{Event, GlResolver, WindowContext};
+pub(crate) use ffi::{Action, Event, GlResolver, WindowContext};
 
 use rustix::{
     fs::{Mode, OFlags, open},
@@ -32,6 +32,7 @@ pub(crate) fn open_window_context(
         (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
         (c"vo", c"libmpv"),
         (c"ao", c"pulse"),
+        (c"volume-max", c"100"),
         (c"hwdec", c"vaapi"),
     ] {
         client.set_startup_option(name, value)?;

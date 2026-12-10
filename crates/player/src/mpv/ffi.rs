@@ -22,6 +22,10 @@ use rustix::event::{EventfdFlags, eventfd};
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
+const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
+const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
+const MPV_FORMAT_STRING: c_int = 1;
+const DECODER_PROPERTY: u64 = 1;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_END_FILE_REASON_EOF: c_uint = 0;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
@@ -54,7 +58,26 @@ pub(crate) enum Event {
     Empty,
     Shutdown,
     EndOfFile,
+    SoftwareDecoding(bool),
+    CommandFailed(c_int),
     Other,
+}
+
+#[repr(C)]
+struct EventProperty {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
+}
+
+pub(crate) enum Action {
+    TogglePause,
+    SeekBack,
+    SeekForward,
+    VolumeDown,
+    VolumeUp,
+    ToggleMute,
+    Speed(u16),
 }
 
 const RENDER_END: c_uint = 0;
@@ -112,6 +135,13 @@ unsafe extern "C" {
         format: c_int,
         data: *mut c_void,
     ) -> c_int;
+    fn mpv_observe_property(
+        handle: *mut MpvHandle,
+        id: u64,
+        name: *const c_char,
+        format: c_int,
+    ) -> c_int;
+    fn mpv_command_async(handle: *mut MpvHandle, id: u64, args: *const *const c_char) -> c_int;
     fn mpv_command(handle: *mut MpvHandle, args: *const *const c_char) -> c_int;
     fn mpv_wait_event(handle: *mut MpvHandle, timeout: f64) -> *mut MpvEvent;
     fn mpv_set_wakeup_callback(
@@ -298,9 +328,85 @@ impl WindowContext {
         })
     }
 
+    pub(crate) fn act(&mut self, action: Action) -> io::Result<()> {
+        let speed;
+        let args = match action {
+            Action::TogglePause => [
+                c"cycle".as_ptr(),
+                c"pause".as_ptr(),
+                ptr::null(),
+                ptr::null(),
+            ],
+            Action::SeekBack => [
+                c"seek".as_ptr(),
+                c"-5".as_ptr(),
+                c"relative".as_ptr(),
+                ptr::null(),
+            ],
+            Action::SeekForward => [
+                c"seek".as_ptr(),
+                c"5".as_ptr(),
+                c"relative".as_ptr(),
+                ptr::null(),
+            ],
+            Action::VolumeDown => [
+                c"add".as_ptr(),
+                c"volume".as_ptr(),
+                c"-5".as_ptr(),
+                ptr::null(),
+            ],
+            Action::VolumeUp => [
+                c"add".as_ptr(),
+                c"volume".as_ptr(),
+                c"5".as_ptr(),
+                ptr::null(),
+            ],
+            Action::ToggleMute => [
+                c"cycle".as_ptr(),
+                c"mute".as_ptr(),
+                ptr::null(),
+                ptr::null(),
+            ],
+            Action::Speed(percent) => {
+                speed = CString::new(format!("{}.{:02}", percent / 100, percent % 100))
+                    .map_err(io::Error::other)?;
+                [
+                    c"set".as_ptr(),
+                    c"speed".as_ptr(),
+                    speed.as_ptr(),
+                    ptr::null(),
+                ]
+            }
+        };
+        // SAFETY: Both the array and each used C string are valid until the
+        // synchronous part of this function copies them. The array is terminated.
+        let result = unsafe { mpv_command_async(self.client.handle.as_ptr(), 0, args.as_ptr()) };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not queue the playback command ({result})."
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
         if self.media.is_some() {
             return Err(io::Error::other("The worker already has a video."));
+        }
+        // SAFETY: This initialized handle is exclusively owned, and the name
+        // is static. The fixed ID identifies the returned property events.
+        let result = unsafe {
+            mpv_observe_property(
+                self.client.handle.as_ptr(),
+                DECODER_PROPERTY,
+                c"hwdec-current".as_ptr(),
+                MPV_FORMAT_STRING,
+            )
+        };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not observe the active decoder ({result})."
+            )));
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
         *self.media = Some(media);
@@ -459,6 +565,28 @@ impl Client {
         match event.event_id {
             MPV_EVENT_NONE => Ok(Event::Empty),
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
+            MPV_EVENT_COMMAND_REPLY if event.error < 0 => Ok(Event::CommandFailed(event.error)),
+            MPV_EVENT_PROPERTY_CHANGE if event.reply_userdata == DECODER_PROPERTY => {
+                // SAFETY: This event ID has a property payload with the same
+                // lifetime as the parent event. STRING data points to a char*.
+                let property = unsafe { event.data.cast::<EventProperty>().as_ref() };
+                let value = property
+                    .filter(|property| property.format == MPV_FORMAT_STRING)
+                    .and_then(|property| unsafe {
+                        // SAFETY: The requested format supplies a live char*
+                        // to a NUL-terminated string until the next event call.
+                        property
+                            .data
+                            .cast::<*const c_char>()
+                            .as_ref()
+                            .and_then(|pointer| {
+                                (!pointer.is_null()).then(|| CStr::from_ptr(*pointer))
+                            })
+                    });
+                Ok(value.map_or(Event::Other, |value| {
+                    Event::SoftwareDecoding(value == c"no")
+                }))
+            }
             MPV_EVENT_END_FILE => {
                 // SAFETY: The pinned API specifies EndFile as the data type
                 // for this event ID. The data shares the event's lifetime.
