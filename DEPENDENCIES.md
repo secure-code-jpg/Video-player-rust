@@ -13,9 +13,9 @@ These are candidates from the implementation brief. Verify release availability,
 | [Landlock](https://landlock.io/) | 0.4.8 | Worker file write and truncate confinement | MIT OR Apache-2.0 |
 | [Freedesktop SDK](https://freedesktop-sdk.gitlab.io/documentation/) | 26.08 | Flatpak SDK and platform libraries | Per component |
 | [libmpv](https://github.com/mpv-player/mpv/blob/master/Copyright) | 0.42.0 | Player client and OpenGL rendering APIs | GPL-2.0-or-later by default |
-| [FFmpeg](https://ffmpeg.org/legal.html) | 9.1 candidate | Required local demuxers and decoders | LGPL-2.1-or-later by default, build-dependent |
-| [libass](https://github.com/libass/libass) | Runtime-compatible | Subtitle rendering | ISC |
-| [libplacebo](https://github.com/haasn/libplacebo) | Runtime-compatible | Video processing | LGPL-2.1-or-later |
+| [FFmpeg](https://ffmpeg.org/legal.html) | 9.1 | Required local demuxers and decoders | LGPL-2.1-or-later by default, build-dependent |
+| [libass](https://github.com/libass/libass) | 0.17.5 | Subtitle rendering | ISC |
+| [libplacebo](https://github.com/haasn/libplacebo) | 7.387.0 | Video processing | LGPL-2.1-or-later |
 | [libva](https://github.com/intel/libva) | Runtime-compatible | VA-API | MIT |
 | [Intel Media Driver](https://github.com/intel/media-driver), [Mesa](https://mesa3d.org/) and [EGL](https://www.khronos.org/egl/) | Runtime graphics stack | Intel decoding and graphics | Per component |
 | [Wayland](https://wayland.freedesktop.org/) and [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/) | Runtime-compatible | Display and audio | MIT and LGPL-2.1-or-later client libraries, respectively |
@@ -25,7 +25,7 @@ Prefer maintained runtime libraries. Record the resolved versions, build options
 
 ## Freedesktop SDK 26.08 native inventory
 
-On 10 December 2026, upstream listed MPV 0.42.0 and FFmpeg 9.1 as the latest stable releases. The MPV release requires libass, libplacebo and six FFmpeg libraries. ABI verification and component selection are pending. [MPV release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [MPV Meson dependencies](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build) · [FFmpeg releases](https://ffmpeg.org/download.html)
+On 10 December 2026, upstream listed MPV 0.42.0 and FFmpeg 9.1 as the latest stable releases. The MPV release requires libass, libplacebo and six FFmpeg libraries. The packaged build passed the client ABI check with FFmpeg 9.1. [MPV release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [MPV Meson dependencies](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build) · [FFmpeg releases](https://ffmpeg.org/download.html)
 
 The x86-64 SDK commit `70c90e913d4355dc4295e354e5ea9e163317782fbbf9795ece52f96079637dce` reported the following `pkg-config` versions. [Installed SDK inventory](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
@@ -42,7 +42,15 @@ The x86-64 SDK commit `70c90e913d4355dc4295e354e5ea9e163317782fbbf9795ece52f9607
 | wayland-protocols | 1.50 |
 | libpulse | 17.0-dirty |
 
-The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.264 and HEVC decoders in its base build. The native build needs those decoders to satisfy the playback allowlist. [FFmpeg source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml) · [SDK codec configuration](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst)
+The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.264 and HEVC decoders in its base build. The app needs its own FFmpeg build for the required HEVC decoder. [FFmpeg source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml) · [SDK codec configuration](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst)
+
+## Bundled native playback libraries
+
+The Flatpak manifest pins MPV 0.42.0, FFmpeg 9.1, libass 0.17.5, libplacebo 7.387.0 and libdisplay-info 0.4.0 by SHA-256. The build pins the OpenGL code generator and its Python dependencies to the commits selected by libplacebo. hwdata 0.414 supplies the PNP identification database when compiling libdisplay-info and is removed from the installed application. [Flatpak manifest](flatpak/io.github.secure_code_jpg.VideoPlayer.json)
+
+The resolved build provides the libmpv shared library with OpenGL, EGL, Wayland, DRM, VA-API and PulseAudio enabled. The standalone MPV executable and optional Lua, JavaScript, C plugins, archive, disc, capture, X11, Vulkan and unused audio backends are disabled. Direct DRM support uses libdisplay-info. FFmpeg disables networking, input devices, encoders, muxers and command-line programs. It enables only the local file, file descriptor and pipe protocols. The decoder and demuxer allowlists are tracked separately in Phase 10.
+
+The verification run loaded the packaged libass, libplacebo, libdisplay-info and all six FFmpeg libraries from `/app/lib`. Their FFmpeg library versions are 63.24.100 (avcodec), 12.8.100 (avfilter), 63.16.100 (avformat), 61.19.100 (avutil), 7.6.100 (swresample) and 10.5.100 (swscale). The libmpv client ABI probe passed. All ten bundled shared libraries had GNU_RELRO, immediate symbol binding and nonexecutable stacks. [Native build verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48574310256)
 
 ## Verified Rust dependency resolution
 

@@ -384,29 +384,31 @@ XDG Desktop Portal+2
 
 - [x] **T116.** Inspect which native dependencies are already provided by the selected runtime. The Freedesktop SDK 26.08 inventory is recorded in [DEPENDENCIES.md](DEPENDENCIES.md). [Installed SDK inventory](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
-- [ ] **T117.** Verify ABI compatibility between all native libraries.
+- [x] **T117.** Verify ABI compatibility between all native libraries.
 
-- [ ] **T118.** Select the newest security-maintained compatible native components.
+- [x] **T118.** Select the newest security-maintained compatible native components.
 
-- [ ] **T119.** Pin external source archives with versions and cryptographic checksums.
+- [x] **T119.** Pin external source archives with versions and cryptographic checksums.
 
-- [ ] **T120.** Build libmpv without its standalone command-line player.
+- [x] **T120.** Build libmpv without its standalone command-line player.
 
-- [ ] **T121.** Enable OpenGL, EGL, Wayland, VA-API and PulseAudio support.
+- [x] **T121.** Enable OpenGL, EGL, Wayland, VA-API and PulseAudio support.
 
-- [ ] **T122.** Disable optional scripting engines and external plugin loading.
+- [x] **T122.** Disable optional scripting engines and external plugin loading.
 
-- [ ] **T123.** Disable unused disc, archive, capture, encoding and network functionality wherever upstream supports doing so.
+- [x] **T123.** Disable unused disc, archive, capture, encoding and network functionality wherever upstream supports doing so.
 
-- [ ] **T124.** Disable unused graphics and audio backends where possible.
+- [x] **T124.** Disable unused graphics and audio backends where possible.
 
-- [ ] **T125.** Inspect MPV's resolved Meson configuration.
+- [x] **T125.** Inspect MPV's resolved Meson configuration.
 
-- [ ] **T126.** Inspect the resulting shared library dependencies.
+- [x] **T126.** Inspect the resulting shared library dependencies.
 
-- [ ] **T127.** Verify that the native libraries are built with appropriate compiler hardening.
+- [x] **T127.** Verify that the native libraries are built with appropriate compiler hardening.
 
-- [ ] **T128.** Record the actual enabled and disabled components in `DEPENDENCIES.md`.
+- [x] **T128.** Record the actual enabled and disabled components in `DEPENDENCIES.md`.
+
+The installed Flatpak build passed the native library checks. The C probe compiled against the packaged headers, matched the runtime client API version, and initialized and destroyed a libmpv handle. The dynamic linker resolved all bundled dependencies through `/app/lib`. The check also verified full RELRO with immediate binding, nonexecutable stacks, and the absence of the MPV CLI. [Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48574310256)
 
 ### **Native functionality policy**
 
