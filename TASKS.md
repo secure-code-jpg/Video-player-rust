@@ -384,29 +384,31 @@ XDG Desktop Portal+2
 
 - [x] **T116.** Inspect which native dependencies are already provided by the selected runtime. The Freedesktop SDK 26.08 inventory is recorded in [DEPENDENCIES.md](DEPENDENCIES.md). [Installed SDK inventory](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48568283075)
 
-- [ ] **T117.** Verify ABI compatibility between all native libraries.
+- [x] **T117.** Verify ABI compatibility between all native libraries.
 
-- [ ] **T118.** Select the newest security-maintained compatible native components.
+- [x] **T118.** Select the newest security-maintained compatible native components.
 
-- [ ] **T119.** Pin external source archives with versions and cryptographic checksums.
+- [x] **T119.** Pin external source archives with versions and cryptographic checksums.
 
-- [ ] **T120.** Build libmpv without its standalone command-line player.
+- [x] **T120.** Build libmpv without its standalone command-line player.
 
-- [ ] **T121.** Enable OpenGL, EGL, Wayland, VA-API and PulseAudio support.
+- [x] **T121.** Enable OpenGL, EGL, Wayland, VA-API and PulseAudio support.
 
-- [ ] **T122.** Disable optional scripting engines and external plugin loading.
+- [x] **T122.** Disable optional scripting engines and external plugin loading.
 
-- [ ] **T123.** Disable unused disc, archive, capture, encoding and network functionality wherever upstream supports doing so.
+- [x] **T123.** Disable unused disc, archive, capture, encoding and network functionality wherever upstream supports doing so.
 
-- [ ] **T124.** Disable unused graphics and audio backends where possible.
+- [x] **T124.** Disable unused graphics and audio backends where possible.
 
-- [ ] **T125.** Inspect MPV's resolved Meson configuration.
+- [x] **T125.** Inspect MPV's resolved Meson configuration.
 
-- [ ] **T126.** Inspect the resulting shared library dependencies.
+- [x] **T126.** Inspect the resulting shared library dependencies.
 
-- [ ] **T127.** Verify that the native libraries are built with appropriate compiler hardening.
+- [x] **T127.** Verify that the native libraries are built with appropriate compiler hardening.
 
-- [ ] **T128.** Record the actual enabled and disabled components in `DEPENDENCIES.md`.
+- [x] **T128.** Record the actual enabled and disabled components in `DEPENDENCIES.md`.
+
+The installed Flatpak build passed the native library checks. The C probe compiled against the packaged headers, matched the runtime client API version, and initialized and destroyed a libmpv handle. The dynamic linker resolved all bundled dependencies through `/app/lib`. The check also verified full RELRO with immediate binding, nonexecutable stacks, and the absence of the MPV CLI. [Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48574310256)
 
 ### **Native functionality policy**
 
@@ -445,25 +447,25 @@ GitHub+1
 
 ## **Phase 9 — Minimal libmpv Rust integration**
 
-- [ ] **T129.** Inspect the exact installed libmpv C headers.
+- [x] **T129.** Inspect the exact installed libmpv C headers.
 
-- [ ] **T130.** Create minimal FFI declarations for only the required functions, constants and structures.
+- [x] **T130.** Create minimal FFI declarations for only the required functions, constants and structures.
 
-- [ ] **T131.** Verify structure layout, alignment, argument types and calling conventions.
+- [x] **T131.** Verify structure layout, alignment, argument types and calling conventions.
 
-- [ ] **T132.** Implement MPV handle ownership using RAII.
+- [x] **T132.** Implement MPV handle ownership using RAII.
 
-- [ ] **T133.** Check the MPV client API version.
+- [x] **T133.** Check the MPV client API version.
 
-- [ ] **T134.** Implement safe MPV initialisation.
+- [x] **T134.** Implement safe MPV initialisation.
 
-- [ ] **T135.** Implement typed property access and fixed command wrappers.
+- [x] **T135.** Implement typed property access and fixed command wrappers.
 
-- [ ] **T136.** Implement MPV event handling without busy polling.
+- [x] **T136.** Implement MPV event handling without busy polling.
 
-- [ ] **T137.** Implement callback registration with correct lifetime management.
+- [x] **T137.** Implement callback registration with correct lifetime management.
 
-- [ ] **T138.** Prevent Rust panics from crossing the C ABI boundary.
+- [x] **T138.** Prevent Rust panics from crossing the C ABI boundary.
 
 - [ ] **T139.** Handle MPV error codes without exposing arbitrary native error text to the trusted launcher.
 
@@ -482,6 +484,12 @@ MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfe
 mpv+1
 
 
+
+The installed libmpv 0.42.0 headers report client API 2.6. A C compile check matched the five startup and teardown declarations. The Rust client treats the native handle as opaque, owns it exclusively and terminates it on drop. The Flatpak enables `player/native-mpv` and initializes the client after worker confinement, before Ready. The installed worker fixture initialized, destroyed and recreated the client under confinement, then passed the descriptor delivery, write isolation and mounted document-portal checks. Playback failure testing remains under T143. [Installed Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48577690078)
+
+In the pinned build, MPV compiles out `load-scripts` when Lua, JavaScript and C plugins are disabled. The `osc` and `ytdl` options require Lua and are also compiled out. The worker applies the remaining listed options and treats rejection as a startup failure. [MPV option definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/options/options.c)
+
+The worker blocks on the private control socket and a nonblocking Linux event counter. The libmpv callback only signals the counter. Rust catches callback panics and unregisters the callback before releasing its state. The idle-state property and stop command use fixed typed wrappers. The installed fixture verified startup, launcher disconnect and explicit control shutdown. [Event-loop verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48581888201)
 
 ### **MPV security configuration**
 
