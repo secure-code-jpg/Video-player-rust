@@ -52,7 +52,6 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     .filter(|_| creation.gl.is_some())
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
                 let render = mpv::open_window_context(display.display, resolver)?;
-                let has_video = false;
 
                 let endpoint = control.as_fd().try_clone_to_owned()?;
                 let wakeup = render.wakeup().as_fd().try_clone_to_owned()?;
@@ -66,19 +65,18 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                 protocol::send_control(control, Message::Ready, None)?;
                 Ok(Box::new(PlayerWindow {
                     render: Some(render),
-                    has_video,
+                    playback: PlaybackState::Empty,
+                    paused: false,
                     controls_hidden: false,
                     control: control.as_fd(),
                     responses,
                     selecting: false,
-                    loading: false,
                     status: None,
                     software_decoding: false,
                     speed: 100,
                     position: None,
                     duration: None,
                     scrub: None,
-                    paused: false,
                     playback_error: playback_error_ref,
                     paint_error: Arc::new(OnceLock::new()),
                 }))
@@ -145,9 +143,7 @@ fn monitor(
                 Some(Incoming::Control(Message::SelectionFailed(error))) => {
                     PlayerResponse::Selection(Some(error))
                 }
-                Some(Incoming::Video(descriptor)) => {
-                    PlayerResponse::Video(File::from(descriptor))
-                }
+                Some(Incoming::Video(descriptor)) => PlayerResponse::Video(File::from(descriptor)),
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -169,28 +165,51 @@ fn monitor(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaybackState {
+    Empty,
+    Loading,
+    Playing,
+    Paused,
+    Ended,
+    Error,
+}
+
+impl PlaybackState {
+    fn can_control(self) -> bool {
+        matches!(self, Self::Playing | Self::Paused)
+    }
+
+    fn with_pause(self, paused: bool) -> Self {
+        match (self.can_control(), paused) {
+            (true, true) => Self::Paused,
+            (true, false) => Self::Playing,
+            (false, _) => self,
+        }
+    }
+}
+
 struct PlayerWindow<'a> {
     render: Option<WindowContext>,
-    has_video: bool,
+    playback: PlaybackState,
+    paused: bool,
     controls_hidden: bool,
     control: BorrowedFd<'a>,
     responses: Receiver<PlayerResponse>,
     selecting: bool,
-    loading: bool,
     status: Option<String>,
     software_decoding: bool,
     speed: u16,
     position: Option<f64>,
     duration: Option<f64>,
     scrub: Option<f64>,
-    paused: bool,
     playback_error: &'a RefCell<Option<io::Error>>,
     paint_error: Arc<OnceLock<io::Error>>,
 }
 
 impl PlayerWindow<'_> {
     fn open(&mut self, context: &egui::Context) {
-        if self.selecting || self.loading {
+        if self.selecting || self.playback == PlaybackState::Loading {
             return;
         }
         match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
@@ -238,7 +257,7 @@ impl PlayerWindow<'_> {
             Self::fullscreen(context, false);
             self.controls_hidden = false;
         }
-        if !self.has_video {
+        if !self.playback.can_control() {
             return;
         }
         // A held H key must not repeatedly toggle the controls.
@@ -299,6 +318,15 @@ impl PlayerWindow<'_> {
         });
     }
 
+    fn reset_playback(&mut self, playback: PlaybackState) {
+        self.playback = playback;
+        self.controls_hidden = false;
+        self.software_decoding = false;
+        self.position = None;
+        self.duration = None;
+        self.scrub = None;
+    }
+
     fn fail(&self, context: &egui::Context, error: io::Error) {
         self.playback_error.replace(Some(error));
         context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -314,18 +342,14 @@ impl eframe::App for PlayerWindow<'_> {
                     self.status = error.map(|error| error.to_string());
                 }
                 PlayerResponse::Video(media) => {
-                    self.loading = true;
                     match self.render.as_mut().map(|render| render.load(media)) {
                         Some(Ok(())) => {
-                            self.has_video = true;
+                            self.reset_playback(PlaybackState::Loading);
                             self.status = None;
                         }
-                        Some(Err(error)) => {
-                            self.loading = false;
-                            self.status = Some(error.to_string());
-                        }
+                        Some(Err(error)) => self.status = Some(error.to_string()),
                         None => {
-                            self.loading = false;
+                            self.reset_playback(PlaybackState::Error);
                             self.status = Some("The video renderer is unavailable.".to_owned());
                         }
                     }
@@ -336,38 +360,45 @@ impl eframe::App for PlayerWindow<'_> {
             self.fail(context, io::Error::other(error.to_string()));
             return;
         }
-        if let Some(render) = &mut self.render {
-            loop {
-                match render.next_event() {
-                    Ok(Event::Empty) => break,
-                    Ok(Event::Other | Event::FileEnded) => {}
-                    Ok(Event::FileLoaded) => self.loading = false,
-                    Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
-                    Ok(Event::Position(position)) => self.position = position,
-                    Ok(Event::Duration(duration)) => self.duration = duration,
-                    Ok(Event::Paused(paused)) => self.paused = paused,
-                    Ok(Event::CommandFailed(error)) => {
-                        self.status = Some(format!("Playback command failed: {error}"));
-                    }
-                    Ok(Event::PlaybackError(error)) => {
-                        self.loading = false;
-                        self.status = Some(format!("Playback failed: {error}"));
-                    }
-                    Ok(Event::Shutdown | Event::EndOfFile) => {
-                        context.send_viewport_cmd(egui::ViewportCommand::Close);
-                        break;
-                    }
-                    Err(error) => {
-                        self.fail(context, error);
-                        break;
-                    }
+        while let Some(event) = self.render.as_mut().map(WindowContext::next_event) {
+            match event {
+                Ok(Event::Empty) => break,
+                Ok(Event::Other | Event::FileReplaced) => {}
+                Ok(Event::FileLoaded) => {
+                    self.playback = PlaybackState::Playing.with_pause(self.paused);
+                }
+                Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
+                Ok(Event::Position(position)) => self.position = position,
+                Ok(Event::Duration(duration)) => self.duration = duration,
+                Ok(Event::Paused(paused)) => {
+                    self.paused = paused;
+                    self.playback = self.playback.with_pause(paused);
+                }
+                Ok(Event::CommandFailed(error)) => {
+                    self.status = Some(format!("Playback command failed: {error}"));
+                }
+                Ok(Event::PlaybackError(error)) => {
+                    self.reset_playback(PlaybackState::Error);
+                    self.status = Some(format!("Playback failed: {error}"));
+                }
+                Ok(Event::EndOfFile | Event::FileEnded) => {
+                    self.reset_playback(PlaybackState::Ended);
+                    self.status = None;
+                }
+                Ok(Event::Shutdown) => {
+                    context.send_viewport_cmd(egui::ViewportCommand::Close);
+                    break;
+                }
+                Err(error) => {
+                    self.fail(context, error);
+                    break;
                 }
             }
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.has_video
+        if self.playback.can_control()
             && let Some(render) = &self.render
         {
             let target = render.target();
@@ -397,7 +428,7 @@ impl eframe::App for PlayerWindow<'_> {
         }
 
         self.keyboard(ui.ctx());
-        if self.has_video && self.controls_hidden {
+        if self.playback.can_control() && self.controls_hidden {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             return;
         }
@@ -406,16 +437,22 @@ impl eframe::App for PlayerWindow<'_> {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             if ui
-                .add_enabled(!self.selecting && !self.loading, egui::Button::new("Open"))
+                .add_enabled(
+                    !self.selecting && self.playback != PlaybackState::Loading,
+                    egui::Button::new("Open"),
+                )
                 .clicked()
             {
                 self.open(ui.ctx());
+            }
+            if self.playback == PlaybackState::Loading {
+                ui.label("Loading video…");
             }
             if let Some(status) = &self.status {
                 ui.label(status);
             }
         });
-        if self.has_video {
+        if self.playback.can_control() {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -423,7 +460,11 @@ impl eframe::App for PlayerWindow<'_> {
                         for (label, action) in [
                             ("−5 s", Action::SeekBack),
                             (
-                                if self.paused { "Play" } else { "Pause" },
+                                if self.playback == PlaybackState::Paused {
+                                    "Play"
+                                } else {
+                                    "Pause"
+                                },
                                 Action::TogglePause,
                             ),
                             ("+5 s", Action::SeekForward),
@@ -505,5 +546,45 @@ mod tests {
             };
             assert_eq!(is_hide_controls_press(&event), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlaybackState, format_time};
+
+    #[test]
+    fn idle_and_loading_states_ignore_pause_notifications() {
+        for state in [
+            PlaybackState::Empty,
+            PlaybackState::Loading,
+            PlaybackState::Ended,
+            PlaybackState::Error,
+        ] {
+            assert!(!state.can_control());
+            assert_eq!(state.with_pause(true), state);
+            assert_eq!(state.with_pause(false), state);
+        }
+    }
+
+    #[test]
+    fn playing_and_paused_states_allow_controls() {
+        assert!(PlaybackState::Playing.can_control());
+        assert!(PlaybackState::Paused.can_control());
+        assert_eq!(
+            PlaybackState::Playing.with_pause(true),
+            PlaybackState::Paused
+        );
+        assert_eq!(
+            PlaybackState::Paused.with_pause(false),
+            PlaybackState::Playing
+        );
+    }
+
+    #[test]
+    fn timeline_formats_minutes_and_hours() {
+        assert_eq!(format_time(0.0), "0:00");
+        assert_eq!(format_time(61.9), "1:01");
+        assert_eq!(format_time(3600.0), "1:00:00");
     }
 }

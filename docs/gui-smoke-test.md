@@ -1,0 +1,25 @@
+# Flatpak GUI smoke test
+
+Run the installed Flatpak from a terminal so you can capture any worker errors.
+
+```sh
+flatpak run io.github.secure_code_jpg.VideoPlayer 2>&1 | tee video-player-gui.log
+```
+
+Have a short supported HEVC or AV1 clip and a second supported clip ready. To
+exercise the error path, save a short text file with a `.mp4` extension. The
+player probes the content, so this should display an error.
+
+| Check | Expected |
+| --- | --- |
+| Start the app, open the chooser, then cancel | The same window stays open and Open is usable. |
+| Select the short clip | Playback starts and the timeline shows the selected clip's duration. A loading label may be visible briefly. |
+| Pause, drag the timeline, and resume | The pause button changes to Play, the drag seeks, and playback resumes from the new position. |
+| Press H, then Escape | H hides the controls and cursor. Escape restores the controls and exits fullscreen if active. |
+| Select the second clip during playback | The same window starts the replacement clip without carrying over the previous timeline. |
+| Let a clip finish | The window stays open, playback controls clear, and Open can select another clip. |
+| Select the text file, then select a supported clip | The window shows a playback error, and selecting the supported clip recovers in the same window. |
+| Shrink the window and test fullscreen | Record any clipped controls, aspect-ratio issues, or timeline problems. Record your display scaling if you see layout issues. |
+
+Report the first failing check, the terminal error if there is one, and whether
+the window is still open.

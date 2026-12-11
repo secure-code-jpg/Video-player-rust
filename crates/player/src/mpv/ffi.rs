@@ -65,6 +65,7 @@ pub(crate) enum Event {
     EndOfFile,
     FileLoaded,
     FileEnded,
+    FileReplaced,
     SoftwareDecoding(bool),
     Position(Option<f64>),
     Duration(Option<f64>),
@@ -466,7 +467,7 @@ impl WindowContext {
                 let previous = self.media.take();
                 *self.media = Some(media);
                 drop(previous);
-                return Ok(Event::FileEnded);
+                return Ok(Event::FileReplaced);
             }
             self.media.take();
         }
