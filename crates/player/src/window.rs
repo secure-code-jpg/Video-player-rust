@@ -32,6 +32,7 @@ use crate::mpv::{
 };
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
+const FULLSCREEN_CURSOR_EDGE: f32 = 24.0;
 const MAX_PLAYBACK_EVENTS_PER_PASS: usize = 64;
 const VOLUME_STEP: i8 = 5;
 const SUBTITLE_STEP_MS: i32 = 200;
@@ -766,7 +767,17 @@ impl eframe::App for PlayerWindow<'_> {
         let playback_active = self.playback.can_control();
         self.observe_position(ui.ctx(), playback_active && !hide_playback_controls);
         if playback_active && hide_playback_controls {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            if self.fullscreen {
+                let rect = ui.clip_rect();
+                if ui.input(|input| {
+                    input.pointer.hover_pos().is_some_and(|position| {
+                        rect.contains(position)
+                            && !rect.shrink(FULLSCREEN_CURSOR_EDGE).contains(position)
+                    })
+                }) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                }
+            }
             if scrolled {
                 self.volume_wheel(ui, popup_open);
             }
