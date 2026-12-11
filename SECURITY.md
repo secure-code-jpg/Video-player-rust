@@ -13,6 +13,14 @@ Release requires tests of the installed Flatpak, including descriptor write isol
 - The player owns the libmpv client and render context. Disable callbacks and free the render context on the rendering thread before destroying the client.
 - Create and destroy OpenGL resources on the rendering thread with the appropriate context current. The worker process owns all playback and rendering resources for its window.
 
+Before initializing playback or sending Ready, the worker sets both Linux
+`RLIMIT_DATA` limits to at most 2 GiB and retains any lower inherited limit.
+Startup fails if either resource-limit syscall fails. The kernel rejects new
+heap growth and private writable mappings above the ceiling. Shared mappings
+and GPU device allocations are outside this data limit. Total resident memory
+and GPU memory can therefore exceed it.
+[Linux resource limits](https://man7.org/linux/man-pages/man2/getrlimit.2.html)
+
 ## Control socket
 
 The launcher passes the worker one connected Unix sequenced-packet socket. It expects a versioned `Ready` packet during startup. Both endpoints have two-second send and receive deadlines. A full queue or idle receive returns a bounded error.
@@ -26,9 +34,8 @@ per video. A separately authorized process can still modify a selected source
 after handoff. The subtitle chooser checks extensions and the worker uses the
 packaged FFmpeg demuxers to probe contents inside the sandbox. Implausible files
 and malformed subtitle payloads remain part of the installed release security
-checks. Demux buffer settings bound packet queues approximately. They do not
-limit total worker RSS, decoded surfaces, fonts, or all allocations in native
-libraries.
+checks. Demux buffer settings bound packet queues approximately, independently
+of the worker data limit.
 
 The launcher waits for Ready over a nonblocking socket and concurrently
 watches the Flatpak portal's exit signal. It bounds the number of duplicate

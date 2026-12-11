@@ -3,6 +3,7 @@
 mod confinement;
 #[cfg(feature = "native-mpv")]
 mod mpv;
+mod process_limits;
 #[cfg(feature = "native-mpv")]
 mod window;
 
@@ -24,6 +25,7 @@ fn main() -> io::Result<()> {
 
 fn run(control: &impl AsFd) -> io::Result<()> {
     confinement::restrict_file_writes()?;
+    process_limits::limit_private_memory()?;
     #[cfg(feature = "native-mpv")]
     return window::run(control);
     #[cfg(not(feature = "native-mpv"))]
