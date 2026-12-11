@@ -35,7 +35,7 @@ pub(crate) fn open_window_context(
             c"demuxer-lavf-o",
             c"format_whitelist=[mov,matroska,ass,srt]",
         ),
-        (c"vd", c"hevc,libdav1d,av1"),
+        (c"vd", c"h264,hevc,libdav1d,av1"),
         (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
         (c"vo", c"libmpv"),
         // A bilinear chroma sample avoids libmpv's full-resolution chroma pass.

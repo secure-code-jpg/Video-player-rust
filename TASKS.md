@@ -543,15 +543,15 @@ Any unsupported security-critical option must be investigated. Do not silently i
 
 - [x] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface.
 
-- [x] **T151.** Test the complete allowed format matrix.
+- [ ] **T151.** Test the complete allowed format matrix. Installed H.264 playback in MP4 and MKV remains to be verified after restoring the decoder.
 
-The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and applies fixed audio and video decoder lists. Files are probed by content. The installed test decoded each listed audio and video codec in both MP4 and MKV, rejected H.264 in a valid MKV, and rejected AAC in a standalone ADTS file renamed to `.mkv`. FFmpeg still groups WebM with Matroska and related formats with MOV. Separate subtitle loading and Intel hardware verification are tracked in their respective phases. [Installed codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
+The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and applies fixed audio and video decoder lists. Files are probed by content. The earlier installed test verified HEVC, AV1, and the allowed audio codecs in MP4 and MKV, and rejected standalone ADTS renamed to `.mkv`. That build predates restored H.264 support. FFmpeg groups WebM with Matroska and related formats with MOV. [Earlier installed codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
 
 ### **Video codec allowlist**
 
 | Codec         | Support |
 | ------------- | ------- |
-| H.264         | No     |
+| H.264 / AVC   | Yes    |
 | H.265 / HEVC  | Yes     |
 | VP9           | No   |
 | AV1           | Yes     |

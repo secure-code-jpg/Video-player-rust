@@ -62,7 +62,7 @@ The x86-64 SDK commit `70c90e913d4355dc4295e354e5ea9e163317782fbbf9795ece52f9607
 | wayland-protocols | 1.50 |
 | libpulse | 17.0-dirty |
 
-The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.264 and HEVC decoders in its base build. The app needs its own FFmpeg build for the required HEVC decoder. [FFmpeg source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml) · [SDK codec configuration](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst)
+The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.264 and HEVC decoders in its base build. The app builds FFmpeg with its own H.264 and HEVC decoders. [FFmpeg source pin](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/include/ffmpeg.yml) · [SDK codec configuration](https://gitlab.com/freedesktop-sdk/freedesktop-sdk/-/blob/c5c56bafc5ffd18a979e91622533d0b6bc1b9406/elements/components/ffmpeg.bst)
 
 ## Bundled native playback libraries
 
@@ -72,7 +72,7 @@ The resolved build provides the libmpv shared library with OpenGL, EGL, Wayland,
 
 The verification run loaded the packaged libass, libplacebo, libdisplay-info and all six FFmpeg libraries from `/app/lib`. Their FFmpeg library versions are 63.24.100 (avcodec), 12.8.100 (avfilter), 63.16.100 (avformat), 61.19.100 (avutil), 7.6.100 (swresample) and 10.5.100 (swscale). The libmpv client ABI probe passed. All ten bundled shared libraries had GNU_RELRO, immediate symbol binding and nonexecutable stacks. [Native build verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48574310256)
 
-The reduced FFmpeg build includes MOV, Matroska, ASS and SRT demuxers, and HEVC, AV1, AAC, MP3, Opus, FLAC, AC-3, SubRip and ASS-family decoders. The SDK supplies dav1d for software AV1. The only compiled hardware accelerators are HEVC and AV1 VA-API. FFmpeg enables `aformat`, `aresample`, `atempo`, `format` and `scale` alongside its graph input and output filters. The installed audio/video codec matrix passed in both MP4 and MKV. [Reduced build and codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
+The reduced FFmpeg build includes MOV, Matroska, ASS and SRT demuxers, and H.264, HEVC, AV1, AAC, MP3, Opus, FLAC, AC-3, SubRip and ASS-family decoders. The SDK supplies dav1d for software AV1. The enabled hardware accelerators are H.264, HEVC, and AV1 VA-API. FFmpeg enables `aformat`, `aresample`, `atempo`, `format` and `scale` alongside its graph input and output filters. The earlier installed audio and video codec matrix passed in MP4 and MKV. The restored H.264 path is pending installed validation. [Reduced build and codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
 
 ## Verified Rust dependency resolution
 
