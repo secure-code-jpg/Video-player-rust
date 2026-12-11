@@ -40,8 +40,10 @@ const DURATION_PROPERTY: u64 = 3;
 const PAUSE_PROPERTY: u64 = 4;
 const TRACKS_PROPERTY: u64 = 5;
 const SUBTITLE_SELECTION_PROPERTY: u64 = 6;
+const SUBTITLE_DELAY_PROPERTY: u64 = 7;
 const ADD_SUBTITLE_REPLY: u64 = 1;
 const LOAD_VIDEO_REPLY: u64 = 2;
+const SELECT_SUBTITLE_REPLY: u64 = 3;
 const MAX_TRACKS_SCANNED: i64 = 64;
 const MAX_EXTERNAL_SUBTITLES: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
@@ -90,6 +92,8 @@ pub(crate) enum Event {
     CommandFailed(String),
     PlaybackError(String),
     SubtitleTracksChanged,
+    SubtitleSelected,
+    SubtitleDelay(i32),
     SubtitleAdded(Result<(), String>),
     Other,
 }
@@ -179,10 +183,17 @@ pub(crate) enum Action {
     SeekBack,
     SeekForward,
     SeekTo(f64),
-    VolumeDown,
-    VolumeUp,
+    ChangeVolume(i8),
     ToggleMute,
     Speed(u16),
+    ShiftSubtitles(i32),
+}
+
+pub(crate) enum PlaybackNotice {
+    ControlsHidden(bool),
+    Pause(bool),
+    Fullscreen(bool),
+    SubtitleSelection,
 }
 
 const RENDER_END: c_uint = 0;
@@ -500,25 +511,10 @@ impl WindowContext {
 
     pub(crate) fn act(&mut self, action: Action) -> io::Result<()> {
         let parameter;
-        let args = match action {
-            Action::TogglePause => [
-                c"cycle".as_ptr(),
-                c"pause".as_ptr(),
-                ptr::null(),
-                ptr::null(),
-            ],
-            Action::SeekBack => [
-                c"seek".as_ptr(),
-                c"-5".as_ptr(),
-                c"relative".as_ptr(),
-                ptr::null(),
-            ],
-            Action::SeekForward => [
-                c"seek".as_ptr(),
-                c"5".as_ptr(),
-                c"relative".as_ptr(),
-                ptr::null(),
-            ],
+        let (command, argument, value) = match action {
+            Action::TogglePause => (c"cycle", c"pause", None),
+            Action::SeekBack => (c"seek", c"-5", Some(c"relative")),
+            Action::SeekForward => (c"seek", c"5", Some(c"relative")),
             Action::SeekTo(seconds) => {
                 if !seconds.is_finite() || seconds < 0.0 {
                     return Err(io::Error::new(
@@ -527,43 +523,62 @@ impl WindowContext {
                     ));
                 }
                 parameter = CString::new(format!("{seconds:.6}")).map_err(io::Error::other)?;
-                [
-                    c"seek".as_ptr(),
-                    parameter.as_ptr(),
-                    c"absolute+exact".as_ptr(),
-                    ptr::null(),
-                ]
+                (c"seek", parameter.as_c_str(), Some(c"absolute+exact"))
             }
-            Action::VolumeDown => [
-                c"add".as_ptr(),
-                c"volume".as_ptr(),
-                c"-5".as_ptr(),
-                ptr::null(),
-            ],
-            Action::VolumeUp => [
-                c"add".as_ptr(),
-                c"volume".as_ptr(),
-                c"5".as_ptr(),
-                ptr::null(),
-            ],
-            Action::ToggleMute => [
-                c"cycle".as_ptr(),
-                c"mute".as_ptr(),
-                ptr::null(),
-                ptr::null(),
-            ],
+            Action::ChangeVolume(change) => {
+                parameter = CString::new(change.to_string()).map_err(io::Error::other)?;
+                (c"add", c"volume", Some(parameter.as_c_str()))
+            }
+            Action::ToggleMute => (c"cycle", c"mute", None),
             Action::Speed(percent) => {
                 parameter = CString::new(format!("{}.{:02}", percent / 100, percent % 100))
                     .map_err(io::Error::other)?;
-                [
-                    c"set".as_ptr(),
-                    c"speed".as_ptr(),
-                    parameter.as_ptr(),
-                    ptr::null(),
-                ]
+                (c"set", c"speed", Some(parameter.as_c_str()))
+            }
+            Action::ShiftSubtitles(milliseconds) => {
+                // libmpv uses seconds, with a negative delay advancing the cue.
+                let seconds = f64::from(milliseconds) / 1000.0;
+                parameter = CString::new(format!("{seconds:.3}")).map_err(io::Error::other)?;
+                (c"add", c"sub-delay", Some(parameter.as_c_str()))
             }
         };
-        self.client.queue_command(0, args)
+        // Pause uses the observed property to show a plain-language message.
+        let osd = if matches!(action, Action::TogglePause) {
+            c"no-osd"
+        } else {
+            c"osd-msg"
+        };
+        self.client.queue_command(
+            0,
+            [
+                osd.as_ptr(),
+                command.as_ptr(),
+                argument.as_ptr(),
+                value.map_or(ptr::null(), CStr::as_ptr),
+                ptr::null(),
+            ],
+        )
+    }
+
+    pub(crate) fn show_notice(&mut self, notice: PlaybackNotice) -> io::Result<()> {
+        let message = match notice {
+            PlaybackNotice::ControlsHidden(true) => c"Controls hidden",
+            PlaybackNotice::ControlsHidden(false) => c"Controls shown",
+            PlaybackNotice::Pause(true) => c"Paused",
+            PlaybackNotice::Pause(false) => c"Playing",
+            PlaybackNotice::Fullscreen(true) => c"Fullscreen",
+            PlaybackNotice::Fullscreen(false) => c"Windowed",
+            PlaybackNotice::SubtitleSelection => c"Subtitles: ${current-tracks/sub/id:Off}",
+        };
+        self.client.queue_command(
+            0,
+            [
+                c"expand-properties".as_ptr(),
+                c"show-text".as_ptr(),
+                message.as_ptr(),
+                ptr::null(),
+            ],
+        )
     }
 
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
@@ -579,6 +594,7 @@ impl WindowContext {
                 (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
                 (TRACKS_PROPERTY, c"track-list", MPV_FORMAT_NONE),
                 (SUBTITLE_SELECTION_PROPERTY, c"sid", MPV_FORMAT_NONE),
+                (SUBTITLE_DELAY_PROPERTY, c"sub-delay", MPV_FORMAT_DOUBLE),
             ] {
                 self.client.observe(id, name, format)?;
             }
@@ -648,7 +664,7 @@ impl WindowContext {
             None => c"no".to_owned(),
         };
         self.client.queue_command(
-            0,
+            SELECT_SUBTITLE_REPLY,
             [
                 c"set".as_ptr(),
                 c"sid".as_ptr(),
@@ -835,7 +851,7 @@ impl Client {
             uri.as_ptr(),
             c"replace".as_ptr(),
             c"-1".as_ptr(),
-            c"sid=no".as_ptr(),
+            c"sid=no,sub-delay=0".as_ptr(),
             ptr::null(),
         ];
         self.queue_command(LOAD_VIDEO_REPLY, args)
@@ -937,6 +953,7 @@ impl Client {
                 Ok(match event.reply_userdata {
                     LOAD_VIDEO_REPLY => Event::VideoLoadReply(result),
                     ADD_SUBTITLE_REPLY => Event::SubtitleAdded(result),
+                    SELECT_SUBTITLE_REPLY if result.is_ok() => Event::SubtitleSelected,
                     _ => result.err().map_or(Event::Other, Event::CommandFailed),
                 })
             }
@@ -1008,14 +1025,11 @@ fn property_event(id: u64, property: &EventProperty) -> Event {
             Event::Decoder(value.map(decoder_from_mpv))
         }
         (DECODER_PROPERTY, _) => Event::Decoder(None),
-        (POSITION_PROPERTY | DURATION_PROPERTY, format) => {
-            let seconds = if format == MPV_FORMAT_DOUBLE {
-                // SAFETY: The checked format supplies one double for this event.
-                unsafe { property.data.cast::<f64>().as_ref().copied() }
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-            } else {
-                None
-            };
+        (SUBTITLE_DELAY_PROPERTY, _) => property_double(property).map_or(Event::Other, |seconds| {
+            Event::SubtitleDelay((seconds * 1000.0).round() as i32)
+        }),
+        (POSITION_PROPERTY | DURATION_PROPERTY, _) => {
+            let seconds = property_double(property).filter(|seconds| *seconds >= 0.0);
             if id == POSITION_PROPERTY {
                 Event::Position(seconds)
             } else {
@@ -1029,6 +1043,14 @@ fn property_event(id: u64, property: &EventProperty) -> Event {
         }
         _ => Event::Other,
     }
+}
+
+fn property_double(property: &EventProperty) -> Option<f64> {
+    if property.format != MPV_FORMAT_DOUBLE {
+        return None;
+    }
+    // SAFETY: The checked format supplies one double for the lifetime of this event.
+    unsafe { property.data.cast::<f64>().as_ref().copied() }.filter(|value| value.is_finite())
 }
 
 impl Drop for Client {
@@ -1045,9 +1067,25 @@ impl Drop for Client {
 #[cfg(test)]
 mod tests {
     use super::{
-        Decoder, PendingVideo, VideoDescriptors, Wakeup, decoder_from_mpv, subtitle_language,
+        Decoder, Event, EventProperty, MPV_FORMAT_DOUBLE, PendingVideo, SUBTITLE_DELAY_PROPERTY,
+        VideoDescriptors, Wakeup, decoder_from_mpv, property_event, subtitle_language,
     };
-    use std::{fs::File, io, os::fd::AsRawFd};
+    use std::{fs::File, io, os::fd::AsRawFd, ptr};
+
+    #[test]
+    fn subtitle_delay_preserves_sign_and_rounds_to_milliseconds() {
+        for (mut seconds, expected) in [(-0.2_f64, -200), (0.0, 0), (0.6000000000000001, 600)] {
+            let property = EventProperty {
+                name: ptr::null(),
+                format: MPV_FORMAT_DOUBLE,
+                data: ptr::from_mut(&mut seconds).cast(),
+            };
+            assert!(matches!(
+                property_event(SUBTITLE_DELAY_PROPERTY, &property),
+                Event::SubtitleDelay(delay) if delay == expected
+            ));
+        }
+    }
 
     #[test]
     fn native_wakeup_coalesces_signals_and_rearms_after_acknowledgement() -> std::io::Result<()> {

@@ -27,10 +27,16 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{self, Action, Decoder, Event, SubtitleTrack, Wakeup, WindowContext};
+use crate::mpv::{
+    self, Action, Decoder, Event, PlaybackNotice, SubtitleTrack, Wakeup, WindowContext,
+};
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PLAYBACK_EVENTS_PER_PASS: usize = 64;
+const VOLUME_STEP: i8 = 5;
+const SUBTITLE_STEP_MS: i32 = 200;
+const SCROLL_POINTS_PER_STEP: f32 = 40.0;
+const MAX_SCROLL_STEPS: i8 = 100 / VOLUME_STEP;
 // In the pinned egui, a zero-delay request also schedules a second pass.
 const PLAYBACK_PASS_DELAY: Duration = Duration::from_micros(1);
 
@@ -101,6 +107,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     render: Some(render),
                     playback: PlaybackState::Empty,
                     paused: false,
+                    fullscreen: false,
                     controls_hidden: false,
                     controls_deadline: None,
                     control: control.as_fd(),
@@ -110,10 +117,12 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     adding_subtitle: false,
                     subtitles: Vec::new(),
                     subtitles_dirty: false,
+                    subtitle_delay_ms: 0,
                     idle_cleanup_pending: false,
                     status: None,
                     decoder: None,
                     speed: 100,
+                    volume_scroll: 0.0,
                     position: None,
                     duration: None,
                     scrub: None,
@@ -245,6 +254,7 @@ struct PlayerWindow<'a> {
     render: Option<WindowContext>,
     playback: PlaybackState,
     paused: bool,
+    fullscreen: bool,
     controls_hidden: bool,
     controls_deadline: Option<Instant>,
     control: BorrowedFd<'a>,
@@ -254,10 +264,12 @@ struct PlayerWindow<'a> {
     adding_subtitle: bool,
     subtitles: Vec<SubtitleTrack>,
     subtitles_dirty: bool,
+    subtitle_delay_ms: i32,
     idle_cleanup_pending: bool,
     status: Option<String>,
     decoder: Option<Decoder>,
     speed: u16,
+    volume_scroll: f32,
     position: Option<f64>,
     duration: Option<f64>,
     scrub: Option<f64>,
@@ -292,53 +304,72 @@ impl PlayerWindow<'_> {
     }
 
     fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Subtitles", |ui| {
-            if std::mem::take(&mut self.subtitles_dirty)
-                && let Some(render) = &self.render
-            {
-                self.subtitles = render.subtitle_tracks();
-            }
-            let mut selection = None;
-            if ui
-                .selectable_label(!self.subtitles.iter().any(|track| track.selected), "Off")
-                .clicked()
-            {
-                selection = Some(None);
-            }
-            egui::ScrollArea::vertical()
-                .max_height(160.0)
-                .show(ui, |ui| {
-                    for track in &self.subtitles {
-                        let kind = if track.external { "External" } else { "Track" };
-                        let mut label = format!("{kind} {}", track.id);
-                        if let Some(language) = &track.language {
-                            label.push_str(" · ");
-                            label.push_str(language);
+        let config = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new("Subtitles")
+            .config(config)
+            .ui(ui, |ui| {
+                if std::mem::take(&mut self.subtitles_dirty)
+                    && let Some(render) = &self.render
+                {
+                    self.subtitles = render.subtitle_tracks();
+                }
+                let mut selection = None;
+                if ui
+                    .selectable_label(!self.subtitles.iter().any(|track| track.selected), "Off")
+                    .clicked()
+                {
+                    selection = Some(None);
+                }
+                let track_list_height =
+                    (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
+                egui::ScrollArea::vertical()
+                    .max_height(track_list_height)
+                    .show(ui, |ui| {
+                        for track in &self.subtitles {
+                            let kind = if track.external { "External" } else { "Track" };
+                            let mut label = format!("{kind} {}", track.id);
+                            if let Some(language) = &track.language {
+                                label.push_str(" · ");
+                                label.push_str(language);
+                            }
+                            if ui.selectable_label(track.selected, label).clicked() {
+                                selection = Some(Some(track.id));
+                            }
                         }
-                        if ui.selectable_label(track.selected, label).clicked() {
-                            selection = Some(Some(track.id));
-                        }
+                    });
+                if let Some(selection) = selection {
+                    if !self.loading_video
+                        && let Some(render) = &mut self.render
+                        && let Err(error) = render.select_subtitle(selection)
+                    {
+                        self.status = Some(error.to_string());
+                    }
+                    ui.close();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Earlier (Y)").clicked() {
+                        self.playback_action(Action::ShiftSubtitles(-SUBTITLE_STEP_MS));
+                    }
+                    ui.label(format!("{:+} ms", self.subtitle_delay_ms));
+                    if ui.button("Later (U)").clicked() {
+                        self.playback_action(Action::ShiftSubtitles(SUBTITLE_STEP_MS));
                     }
                 });
-            if let Some(selection) = selection {
-                if let Some(render) = &mut self.render
-                    && let Err(error) = render.select_subtitle(selection)
+                if ui
+                    .add_enabled(self.can_choose(), egui::Button::new("Open subtitle…"))
+                    .clicked()
                 {
-                    self.status = Some(error.to_string());
+                    self.choose(ui.ctx(), Message::RequestOpenSubtitle);
+                    ui.close();
                 }
-                ui.close();
-            }
-            if ui
-                .add_enabled(self.can_choose(), egui::Button::new("Open subtitle…"))
-                .clicked()
-            {
-                self.choose(ui.ctx(), Message::RequestOpenSubtitle);
-                ui.close();
-            }
-        });
+            });
     }
 
     fn playback_action(&mut self, action: Action) {
+        if !self.playback.can_control() || self.loading_video {
+            return;
+        }
         let speed = match action {
             Action::Speed(percent) => Some(percent),
             _ => None,
@@ -355,17 +386,42 @@ impl PlayerWindow<'_> {
         }
     }
 
+    fn show_notice(&mut self, notice: PlaybackNotice) {
+        if self.playback.can_control()
+            && !self.loading_video
+            && let Some(render) = &mut self.render
+            && let Err(error) = render.show_notice(notice)
+        {
+            self.status = Some(error.to_string());
+        }
+    }
+
     fn fullscreen(context: &egui::Context, toggle: bool) {
         let fullscreen = context.input(|input| input.viewport().fullscreen.unwrap_or(false));
         context.send_viewport_cmd(egui::ViewportCommand::Fullscreen(toggle && !fullscreen));
     }
 
-    fn keyboard(&mut self, context: &egui::Context, automatically_hidden: bool) {
+    fn keyboard(&mut self, context: &egui::Context, automatically_hidden: bool, popup_open: bool) {
         if context.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::O)) {
             self.open(context);
         }
         if context.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Q)) {
             context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.playback.can_control() {
+            let shift = context.input_mut(|input| {
+                let earlier = input.count_and_consume_key(Modifiers::NONE, Key::Y);
+                let later = input.count_and_consume_key(Modifiers::NONE, Key::U);
+                let earlier = i32::try_from(earlier).unwrap_or(i32::MAX);
+                let later = i32::try_from(later).unwrap_or(i32::MAX);
+                (later - earlier).saturating_mul(SUBTITLE_STEP_MS)
+            });
+            if shift != 0 {
+                self.playback_action(Action::ShiftSubtitles(shift));
+            }
+        }
+        if popup_open {
+            return;
         }
         if context.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F)) {
             Self::fullscreen(context, true);
@@ -387,13 +443,14 @@ impl PlayerWindow<'_> {
         }) {
             self.controls_hidden = !(self.controls_hidden || automatically_hidden);
             self.scrub = None;
+            self.show_notice(PlaybackNotice::ControlsHidden(self.controls_hidden));
         }
         for (key, action) in [
             (Key::Space, Action::TogglePause),
             (Key::ArrowLeft, Action::SeekBack),
             (Key::ArrowRight, Action::SeekForward),
-            (Key::ArrowDown, Action::VolumeDown),
-            (Key::ArrowUp, Action::VolumeUp),
+            (Key::ArrowDown, Action::ChangeVolume(-VOLUME_STEP)),
+            (Key::ArrowUp, Action::ChangeVolume(VOLUME_STEP)),
             (Key::M, Action::ToggleMute),
         ] {
             if context.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
@@ -408,6 +465,23 @@ impl PlayerWindow<'_> {
             if context.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
                 self.playback_action(Action::Speed(speed));
             }
+        }
+    }
+
+    fn volume_wheel(&mut self, ui: &egui::Ui, over_controls: bool) {
+        if over_controls
+            || self.selecting
+            || self.loading_video
+            || egui::Popup::is_any_open(ui.ctx())
+            || !ui.rect_contains_pointer(ui.clip_rect())
+        {
+            self.volume_scroll = 0.0;
+            return;
+        }
+        let change =
+            ui.input_mut(|input| wheel_volume_change(&mut input.events, &mut self.volume_scroll));
+        if change != 0 {
+            self.playback_action(Action::ChangeVolume(change));
         }
     }
 
@@ -441,6 +515,8 @@ impl PlayerWindow<'_> {
         self.decoder = None;
         self.subtitles.clear();
         self.subtitles_dirty = false;
+        self.subtitle_delay_ms = 0;
+        self.volume_scroll = 0.0;
         self.idle_cleanup_pending = false;
         self.position = None;
         self.duration = None;
@@ -528,11 +604,19 @@ impl eframe::App for PlayerWindow<'_> {
                     self.subtitles_dirty = true;
                 }
                 Ok(Event::SubtitleTracksChanged) => self.subtitles_dirty = true,
+                Ok(Event::SubtitleSelected) => {
+                    self.subtitles_dirty = true;
+                    self.show_notice(PlaybackNotice::SubtitleSelection);
+                }
+                Ok(Event::SubtitleDelay(delay_ms)) => self.subtitle_delay_ms = delay_ms,
                 Ok(Event::SubtitleAdded(result)) => {
                     self.adding_subtitle = false;
                     if self.playback.can_control() {
-                        if let Err(error) = result {
-                            self.status = Some(format!("Could not open the subtitle: {error}"));
+                        match result {
+                            Ok(()) => self.show_notice(PlaybackNotice::SubtitleSelection),
+                            Err(error) => {
+                                self.status = Some(format!("Could not open the subtitle: {error}"));
+                            }
                         }
                         self.subtitles_dirty = true;
                     }
@@ -541,8 +625,12 @@ impl eframe::App for PlayerWindow<'_> {
                 Ok(Event::Position(position)) => self.position = position,
                 Ok(Event::Duration(duration)) => self.duration = duration,
                 Ok(Event::Paused(paused)) => {
+                    let changed = self.paused != paused;
                     self.paused = paused;
                     self.playback = self.playback.with_pause(paused);
+                    if changed {
+                        self.show_notice(PlaybackNotice::Pause(paused));
+                    }
                 }
                 Ok(Event::CommandFailed(error)) => {
                     self.status = Some(format!("Playback command failed: {error}"));
@@ -585,6 +673,33 @@ impl eframe::App for PlayerWindow<'_> {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let (fullscreen, input_active, key_pressed, scrolled) = ui.input(|input| {
+            let mut active = input.pointer.any_down();
+            let mut key_pressed = false;
+            let mut scrolled = false;
+            for event in &input.events {
+                match event {
+                    egui::Event::MouseWheel { .. } => scrolled = true,
+                    egui::Event::Key { pressed: true, .. } => key_pressed = true,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } => {
+                        active = true
+                    }
+                    _ => {}
+                }
+            }
+            (
+                input.viewport().fullscreen,
+                active || key_pressed || scrolled,
+                key_pressed,
+                scrolled,
+            )
+        });
+        if let Some(fullscreen) = fullscreen
+            && self.fullscreen != fullscreen
+        {
+            self.fullscreen = fullscreen;
+            self.show_notice(PlaybackNotice::Fullscreen(fullscreen));
+        }
         if self.playback.can_control()
             || self
                 .render
@@ -598,29 +713,20 @@ impl eframe::App for PlayerWindow<'_> {
         }
 
         let now = Instant::now();
-        let input_active = ui.input(|input| {
-            input.pointer.any_down()
-                || input.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::PointerMoved(_)
-                            | egui::Event::PointerButton { .. }
-                            | egui::Event::MouseWheel { .. }
-                            | egui::Event::Key { pressed: true, .. }
-                    )
-                })
-        });
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
         let automatically_hidden = self
             .controls_deadline
             .is_some_and(|deadline| now >= deadline);
-        self.keyboard(ui.ctx(), automatically_hidden);
+        if key_pressed {
+            self.keyboard(ui.ctx(), automatically_hidden, popup_open);
+        }
 
         let auto_hide = self.playback == PlaybackState::Playing
             && !self.controls_hidden
             && !self.selecting
             && !self.loading_video
             && !self.adding_subtitle
-            && !egui::Popup::is_any_open(ui.ctx())
+            && !popup_open
             && self.status.is_none();
         self.controls_deadline =
             controls_deadline(self.controls_deadline, now, auto_hide, input_active);
@@ -642,11 +748,14 @@ impl eframe::App for PlayerWindow<'_> {
         self.observe_position(ui.ctx(), playback_active && !hide_playback_controls);
         if playback_active && hide_playback_controls {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            if scrolled {
+                self.volume_wheel(ui, popup_open);
+            }
             return;
         }
 
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        let open_row = ui.horizontal(|ui| {
             ui.add_space(8.0);
             if ui
                 .add_enabled(self.can_choose(), egui::Button::new("Open"))
@@ -662,45 +771,53 @@ impl eframe::App for PlayerWindow<'_> {
             }
         });
         if self.playback.can_control() {
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            let controls = ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, action) in [
-                            ("−5 s", Action::SeekBack),
-                            (
-                                if self.playback == PlaybackState::Paused {
-                                    "Play"
-                                } else {
-                                    "Pause"
-                                },
-                                Action::TogglePause,
-                            ),
-                            ("+5 s", Action::SeekForward),
-                            ("Volume −", Action::VolumeDown),
-                            ("Volume +", Action::VolumeUp),
-                            ("Mute", Action::ToggleMute),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.playback_action(action);
+                egui::Frame::popup(ui.style())
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, action) in [
+                                ("−5 s", Action::SeekBack),
+                                (
+                                    if self.playback == PlaybackState::Paused {
+                                        "Play"
+                                    } else {
+                                        "Pause"
+                                    },
+                                    Action::TogglePause,
+                                ),
+                                ("+5 s", Action::SeekForward),
+                                ("Volume −", Action::ChangeVolume(-VOLUME_STEP)),
+                                ("Volume +", Action::ChangeVolume(VOLUME_STEP)),
+                                ("Mute", Action::ToggleMute),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.playback_action(action);
+                                }
                             }
-                        }
-                        if ui.button("Fullscreen").clicked() {
-                            Self::fullscreen(ui.ctx(), true);
-                        }
-                        self.subtitle_menu(ui);
-                        ui.label(format!("{}%", self.speed));
-                        if let Some(decoder) = self.decoder {
-                            ui.label(match decoder {
-                                Decoder::Software => "Software decoding",
-                                Decoder::Vaapi => "VA-API decoding",
-                                Decoder::OtherHardware => "Hardware decoding",
-                            });
-                        }
-                    });
-                    self.timeline(ui);
-                });
+                            if ui.button("Fullscreen").clicked() {
+                                Self::fullscreen(ui.ctx(), true);
+                            }
+                            self.subtitle_menu(ui);
+                            ui.label(format!("{}%", self.speed));
+                            if let Some(decoder) = self.decoder {
+                                ui.label(match decoder {
+                                    Decoder::Software => "Software decoding",
+                                    Decoder::Vaapi => "VA-API decoding",
+                                    Decoder::OtherHardware => "Hardware decoding",
+                                });
+                            }
+                        });
+                        self.timeline(ui);
+                    })
+                    .response
             });
+            if scrolled {
+                let over_controls = popup_open
+                    || ui.rect_contains_pointer(open_row.response.rect)
+                    || ui.rect_contains_pointer(controls.inner.rect);
+                self.volume_wheel(ui, over_controls);
+            }
         }
     }
 
@@ -711,6 +828,47 @@ impl eframe::App for PlayerWindow<'_> {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
+}
+
+fn wheel_volume_change(events: &mut Vec<egui::Event>, remainder: &mut f32) -> i8 {
+    let limit = f32::from(MAX_SCROLL_STEPS);
+    let mut distance = 0.0;
+    events.retain(|event| {
+        let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if *modifiers != Modifiers::NONE
+            || !delta.x.is_finite()
+            || !delta.y.is_finite()
+            || delta.y == 0.0
+            || delta.x.abs() > delta.y.abs()
+        {
+            return true;
+        }
+        let steps = match unit {
+            egui::MouseWheelUnit::Point => delta.y / SCROLL_POINTS_PER_STEP,
+            egui::MouseWheelUnit::Line => delta.y,
+            egui::MouseWheelUnit::Page => delta.y.signum(),
+        };
+        distance = (distance + steps.clamp(-limit, limit)).clamp(-limit, limit);
+        false
+    });
+    if distance == 0.0 {
+        return 0;
+    }
+    if remainder.is_sign_negative() != distance.is_sign_negative() {
+        *remainder = 0.0;
+    }
+    let total = (distance + *remainder).clamp(-limit, limit);
+    let steps = total.trunc() as i8;
+    *remainder = total - f32::from(steps);
+    steps * VOLUME_STEP
 }
 
 fn is_hide_controls_press(event: &egui::Event) -> bool {
@@ -754,6 +912,59 @@ fn format_time(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_volume_counts_detents_and_caps_a_large_scroll() {
+        let mut remainder = 0.0;
+        for (vertical, expected) in [(1.0, 5), (2.0, 10), (-1.0, -5), (1000.0, 100)] {
+            let mut events = vec![wheel_event(
+                egui::MouseWheelUnit::Line,
+                0.0,
+                vertical,
+                Modifiers::NONE,
+            )];
+            assert_eq!(wheel_volume_change(&mut events, &mut remainder), expected);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn wheel_volume_accumulates_pixel_scroll_and_keeps_other_gestures() {
+        let mut remainder = 0.0;
+        let mut events = vec![
+            wheel_event(egui::MouseWheelUnit::Point, 0.0, 20.0, Modifiers::NONE),
+            wheel_event(egui::MouseWheelUnit::Line, 2.0, 1.0, Modifiers::NONE),
+            wheel_event(egui::MouseWheelUnit::Line, 0.0, 1.0, Modifiers::CTRL),
+        ];
+        assert_eq!(wheel_volume_change(&mut events, &mut remainder), 0);
+        assert_eq!(events.len(), 2);
+        events.push(wheel_event(
+            egui::MouseWheelUnit::Point,
+            0.0,
+            20.0,
+            Modifiers::NONE,
+        ));
+        assert_eq!(
+            wheel_volume_change(&mut events, &mut remainder),
+            VOLUME_STEP
+        );
+        assert_eq!(events.len(), 2);
+    }
+
+    fn wheel_event(
+        unit: egui::MouseWheelUnit,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(x, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        }
+    }
 
     #[test]
     fn controls_timeout_is_retained_across_frames_and_restarts_on_input() {

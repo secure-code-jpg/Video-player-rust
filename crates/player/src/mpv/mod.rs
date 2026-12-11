@@ -2,7 +2,9 @@
 
 mod ffi;
 
-pub(crate) use ffi::{Action, Decoder, Event, GlResolver, SubtitleTrack, Wakeup, WindowContext};
+pub(crate) use ffi::{
+    Action, Decoder, Event, GlResolver, PlaybackNotice, SubtitleTrack, Wakeup, WindowContext,
+};
 
 use std::{ffi::c_void, io, ptr::NonNull};
 
@@ -26,6 +28,7 @@ pub(crate) fn open_window_context(
         (c"audio-pitch-correction", c"yes"),
         (c"input-default-bindings", c"no"),
         (c"input-vo-keyboard", c"no"),
+        (c"resume-playback", c"no"),
         (c"save-position-on-quit", c"no"),
         (c"cache-on-disk", c"no"),
         (c"demuxer-max-bytes", c"32MiB"),
@@ -42,6 +45,13 @@ pub(crate) fn open_window_context(
         (c"cscale", c"bilinear"),
         (c"ao", c"pulse"),
         (c"volume-max", c"100"),
+        // The reused client keeps these across file loads for this session.
+        (c"volume", c"100"),
+        (c"mute", c"no"),
+        (c"speed", c"1"),
+        (c"osd-level", c"1"),
+        (c"osd-duration", c"1200"),
+        (c"osd-align-x", c"center"),
         (c"hwdec", c"vaapi"),
     ] {
         client.set_startup_option(name, value)?;

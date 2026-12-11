@@ -541,7 +541,7 @@ Any unsupported security-critical option must be investigated. Do not silently i
 
 - [x] **T149.** Disable unnecessary FFmpeg demuxers, protocols and decoders where compatible.
 
-- [x] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface.
+- [ ] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface. Recheck codec rejection with a video-only VP9 MKV after restoring H.264. The earlier installed check rejected standalone ADTS.
 
 - [ ] **T151.** Test the complete allowed format matrix. Installed H.264 playback in MP4 and MKV remains to be verified after restoring the decoder.
 
@@ -788,6 +788,8 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 | `Up`        | Increase volume                                 |
 | `Down`      | Decrease volume                                 |
 | `M`         | Mute                                            |
+| `Y`         | Show subtitles 200 ms sooner                    |
+| `U`         | Show subtitles 200 ms later                     |
 | `[`         | Decrease playback speed by 10 percentage points |
 | `]`         | Increase playback speed by 10 percentage points |
 | `Backspace` | Reset speed to 100%                             |
@@ -935,3 +937,8 @@ requirement.
 - [ ] **T222.** Show brief on-screen feedback for playback control actions, including keyboard shortcuts. Volume up and down must display the new volume. Use the resulting state for play/pause, mute, seeks, speed, fullscreen, and subtitle changes.
 - [ ] **T223.** Use the mouse wheel over the video to raise the volume when scrolling up and lower it when scrolling down. Show the resulting volume using the same on-screen feedback. Wheel scrolling inside menus retains its normal behavior.
 - [ ] **T224.** Keep playback speed, volume, and mute state when opening another video during the same app session. Closing the app ends the session and a new launch uses the defaults.
+
+T221–T224 are implemented in source. The subtitle offset resets per video.
+Feedback uses libmpv's confirmed properties and seek notices. Volume, mute,
+and speed are session options on the existing libmpv client. Installed
+verification remains open.

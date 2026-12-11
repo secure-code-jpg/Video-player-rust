@@ -18,6 +18,18 @@ flatpak run io.github.secure_code_jpg.VideoPlayer
 
 The first build downloads the Freedesktop 26.08 SDK and pinned sources, including Rust, FFmpeg and libmpv. Use an empty output directory when starting a separate build.
 
+If Secureblue reports `Permission denied` from `flatpak-validate-icon` at
+the export step, reuse the finished build directory.
+
+```sh
+flatpak build-export --disable-sandbox flatpak-local-repo flatpak-build &&
+flatpak build-bundle flatpak-local-repo video-player.flatpak io.github.secure_code_jpg.VideoPlayer &&
+flatpak install --user --reinstall ./video-player.flatpak
+```
+
+The export option applies to the icon validator. The app still runs through
+Flatpak with its runtime sandbox.
+
 ## Subtitles
 
 During playback, open **Subtitles** to select an embedded SRT or ASS/SSA track,
@@ -25,6 +37,17 @@ turn subtitles off, or choose a local `.srt`, `.ass`, or `.ssa` file. External f
 must be at most 16 MiB at selection, and up to four can be opened per video.
 Each new video starts with subtitles off. Rendering uses fonts available
 through Fontconfig. Embedded fonts are disabled.
+
+The Subtitles menu shows the current timing offset. Press **Y** to show
+subtitles 200 ms sooner or **U** to show them 200 ms later. The offset resets
+when another video opens.
+
+## Playback controls
+
+Scroll up or down over the video to change volume. The player briefly
+displays the volume and other playback changes above the picture. Speed,
+volume, and mute carry over when you open another video in the same session.
+A new launch starts at normal speed and full volume with mute off.
 
 ## Licence
 
