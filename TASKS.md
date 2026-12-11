@@ -588,16 +588,7 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [x] **T155.** Configure MPV to attempt direct VA-API hardware decoding.
 
-- [ ] **T156.** Verify hardware decoding using MPV properties and host-side Intel GPU monitoring.
-
-  **Known problem — hardware decoding appears inactive (11 December 2026).** Prioritize this unresolved task before T157–T159 or performance tuning.
-
-  - Environment: Secureblue, native Wayland, Intel Meteor Lake-P (8086:7d45), i915, Freedesktop Flatpak runtime 26.08. Host Intel iHD 26.4.0 and standalone Flatpak VaInfo (iHD 26.3.5) initialize successfully. HEVC Main10 and AV1 hardware decode profiles are advertised. The app sandbox exposes the render node with read/write access checks passing and contains the Intel driver library.
-  - Host FFmpeg successfully decoded a 1080p HEVC Main10 sample using VA-API for 20 seconds (480 output frames, zero decode errors). This does not verify the player's decoding path.
-  - During maintainer-confirmed active playback, eight samples from an 8.566-second Intel GPU monitoring recording reported 0.00% device Video engine activity despite Render/3D activity (18.07–26.48%). Two additional complete per-client JSON samples also reported 0.00% Video activity for the player and device. Software decoding is strongly suspected, not directly confirmed.
-  - Current implementation requests `hwdec=vaapi` in `crates/player/src/mpv/mod.rs`; `crates/player/src/mpv/ffi.rs` observes `hwdec-current`, and `crates/player/src/window.rs` displays a software-decoding indicator. The actual property value and initialization/fallback reason have not been captured. Inspect these files, the Flatpak libmpv/FFmpeg build configuration, and the worker's GPU/EGL setup.
-  - Next action: capture the actual `hwdec-current` value and relevant libmpv decoder/VA-API/EGL diagnostics during playback. Identify the failure before changing hardware-decoding settings. Make the smallest corrective change, build and test the Flatpak, and repeat host GPU monitoring on the same HEVC sample. Preserve confinement, codec restrictions, and the existing descriptor-based media handoff; do not add dependencies or permissions without demonstrated need.
-  - Completion criteria: demonstrate active hardware decoding via MPV properties and corresponding Intel Video engine activity during playback. Record reproducible evidence. Keep T157 (direct/zero-copy interoperability) and T158 (controlled software fallback) independently unchecked until tested. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).
+- [x] **T156.** Verify hardware decoding using MPV properties and host-side Intel GPU monitoring. The Secureblue player reported **VA-API decoding**, and two complete Intel GPU samples attributed 3.79% and 3.83% Video engine activity to the `player` process. [Host evidence](docs/phase-11-intel-hardware-validation.md#confirmed-hardware-decoding)
 
 - [ ] **T157.** Verify direct GPU interoperability before claiming zero-copy playback.
 
@@ -612,7 +603,7 @@ Flatpak documentation+1
 
 
 
-The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver availability and app-sandbox DRM permission checks have since been recorded (T152–T153). Actual hardware decoding is not demonstrated on the tested Intel system; see the unresolved T156 problem above. Zero-copy remains unverified. [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
+The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver availability and app-sandbox DRM permission checks have since been recorded (T152–T153). The Secureblue host follow-up confirmed active VA-API decoding (T156). GPU-surface interoperability and zero-copy verification remain open (T157). [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
 
 ### **Proposed playback configuration**
 
@@ -671,7 +662,7 @@ The player renders into Glow's default framebuffer at its current physical
 size. It allocates no intermediate application render target. Before rendering,
 the callback disables Glow's blend and scissor state and unbinds its program.
 Glow reapplies its paint state after the callback. Installed validation of
-resize, fullscreen, minimisation and shared-context behavior remains open.
+resize, fullscreen, and minimisation passed on Secureblue. HiDPI and the full shared-context lifecycle remain open.
 
 ### **Rendering restrictions**
 
@@ -858,7 +849,7 @@ Enable audio pitch correction by default.
 
 - [x] **T198.** Implement subtitle disabling and switching without reloading the video.
 
-- [ ] **T199.** Test subtitles during seeking, pausing, fullscreen and playback-speed changes.
+- [x] **T199.** Test subtitles during seeking, pausing, fullscreen and playback-speed changes. The maintainer reported the embedded and external subtitle checks passed on Secureblue. [GUI results](docs/gui-smoke-test.md#secureblue-results)
 
 ### **Subtitle policy**
 
@@ -934,7 +925,13 @@ are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 Current source checks cover package IDs, native archive pins, and consistency
 between the Cargo lockfile and the Flatpak vendored crate sources. The final
-package inventory, installed subtitle checks, security validation, memory and
-seek benchmarks, and Intel graphics measurements still require a release
-build. The [threat model](THREAT_MODEL.md) also records the open worker-lifecycle
+package inventory, final security validation, memory and seek benchmarks,
+and zero-copy verification still require release evidence. The [threat model](THREAT_MODEL.md) also records the open worker-lifecycle
 requirement.
+
+## Post-test follow-up tasks
+
+- [ ] **T221.** Add a subtitle timing adjustment in the Subtitles menu. Press **Y** to show subtitles 200 ms sooner and **U** to show them 200 ms later per press. The offset applies to embedded and external subtitles, and the menu shows the current signed offset.
+- [ ] **T222.** Show brief on-screen feedback for playback control actions, including keyboard shortcuts. Volume up and down must display the new volume. Use the resulting state for play/pause, mute, seeks, speed, fullscreen, and subtitle changes.
+- [ ] **T223.** Use the mouse wheel over the video to raise the volume when scrolling up and lower it when scrolling down. Show the resulting volume using the same on-screen feedback. Wheel scrolling inside menus retains its normal behavior.
+- [ ] **T224.** Keep playback speed, volume, and mute state when opening another video during the same app session. Closing the app ends the session and a new launch uses the defaults.

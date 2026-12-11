@@ -54,3 +54,7 @@ Do not conceal failures, suppress compiler warnings to make builds pass, or mark
 - Never introduce speculative functionality.
 
 Use Rust formatting conventions, four-space indentation and descriptive identifiers. Prefer standard-library code. Add dependencies only for demonstrated requirements. Record actual verification results for every task.
+
+## Playback follow-up
+
+The maintainer's requests for subtitle timing, brief control feedback, mouse-wheel volume, and session-only speed and sound settings are tracked as T221–T224 in the [post-test follow-up tasks](TASKS.md#post-test-follow-up-tasks).

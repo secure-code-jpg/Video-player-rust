@@ -17,12 +17,14 @@ Record raw measurements or their source and distinguish hardware and software de
 
 ## Phase 11 host validation
 
-The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability,
-plus read and write access to `/dev/dri/renderD128` in the installed app
-sandbox, were verified. Preliminary Intel engine samples are recorded in
-[Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).
-A matched playback comparison with decoder selection, resource samples and
-frame drops remains pending.
+The Secureblue maintainer reported spot readings of approximately 15% GPU,
+3% CPU, and a RAM reading of about 250. The memory unit, monitoring tool,
+and sampling interval were unspecified. The supplied `intel_gpu_top` log
+independently attributes about 3.8% Video engine activity to the player in
+two complete samples. [Intel host log summary](docs/phase-11-intel-hardware-validation.md#confirmed-hardware-decoding)
+
+A matched baseline, measured resource retention across repeated replacements,
+and dropped-frame measurements remain pending.
 
 ## Demux buffer budget
 

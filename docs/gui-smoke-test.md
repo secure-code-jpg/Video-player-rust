@@ -35,3 +35,9 @@ On the build from commit `e30235c`, the original 1080p HEVC Main 10 clip
 played successfully. Natural end-of-file left the window open for another clip.
 An invalid MP4 displayed an error, and opening a supported clip recovered in
 the same window. The automatic overlay timeout also passed on commit `400de94`.
+
+In the 11 December follow-up, the Secureblue maintainer reported that resize,
+fullscreen, and minimise/restore worked. The embedded and external subtitle
+checks also passed, including switching, disabling, and synchronization
+through seeking, pausing, speed changes, and fullscreen. The report did not
+specify a display scale or the resolution and frame rate of a separate 8K clip.

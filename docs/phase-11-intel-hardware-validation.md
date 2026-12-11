@@ -22,7 +22,7 @@ Results supplied by the application maintainer from the target machine. Test dat
 
 - **T152 — PASS (host/runtime availability).** The host Intel iHD driver initializes and advertises HEVC Main10 and AV1 decode profiles. The Flatpak Intel VA-API runtime extension for runtime 26.08 is installed.
 - **T153 — PASS (sandbox access checks).** From inside `flatpak run --command=sh io.github.secure_code_jpg.VideoPlayer`, `/dev/dri/renderD128` exists and both `test -r` and `test -w` succeeded. The Intel iHD driver is also present in the app runtime at `/usr/lib/x86_64-linux-gnu/dri/intel-vaapi-driver/iHD_drv_video.so`. This verifies device-node access checks and driver-file presence; it does not by itself prove VA-API initialization or hardware decoding by libmpv.
-- **T156 — Hardware decoding not demonstrated; not complete.** The maintainer confirmed active playback throughout the 8.566-second recording. All eight sampled readings show 0.00% Video engine activity. Two complete follow-up JSON samples also show 0.00% Video activity for the `player` client and the entire device. These observations strongly suggest software decoding; the actual `hwdec-current` property and the reason for fallback remain unverified.
+- **T156 — PASS.** The maintainer reported **VA-API decoding** and the follow-up log shows Video engine activity attributed to the `player` process. See [Confirmed hardware decoding](#confirmed-hardware-decoding).
 - **T157 — NOT TESTED.** No evidence yet establishes zero-copy or direct GPU-surface interoperability.
 - **T158 — NOT TESTED by this report.** A working fallback must be demonstrated by forcing/inducing a hardware-decoding failure and confirming playback continues in software mode.
 - **T159 — NOT TESTED.** No comparative codec benchmark supplied.
@@ -61,7 +61,7 @@ Maintainer-supplied screenshot of `intel_gpu_top` on Intel Meteor Lake (Gen12), 
 | VideoEnhance | 0.00% |
 | Compute | 0.00% |
 
-The `player` process appears in the GPU client list. The values in the table are device-wide, not per-process percentages. This single sample is consistent with software decoding if the video was actively playing, but does not establish the decoder used, whether playback was active at capture time, or sustained engine utilization. GPU hardware decoding in the player remains unverified.
+The `player` process appears in the GPU client list. The values in the table are device-wide, not per-process percentages. This single sample is consistent with software decoding if the video was actively playing, but does not establish the decoder used, whether playback was active at capture time, or sustained engine utilization. This earlier capture predates the confirmed run below.
 
 Earlier maintainer-supplied diagnostics also showed that the standalone Flatpak VaInfo 26.08 utility successfully initialized Intel iHD 26.3.5 and advertised HEVC Main10 and AV1 Profile 0 decoding. A separate host FFmpeg test using VA-API decoded a 1920×1080 HEVC Main10 sample for 20 seconds, outputting 480 frames with zero decode errors and exit code 0. These tests establish host decoding and standalone runtime driver functionality, not the application's actual decoder selection.
 
@@ -82,7 +82,7 @@ Maintainer-supplied 8.566-second recording of `intel_gpu_top`, sampled at approx
 
 Arithmetic mean of the eight displayed Render/3D readings: 22.07%. Range: 18.07–26.48%. Video engine activity is 0.00% in every sampled frame. These are sampled display readings, not a continuous time-weighted benchmark. Recording/compositor activity may contribute to the Render/3D measurements.
 
-The maintainer subsequently confirmed that the movie was actively playing throughout the recording. This strengthens the evidence for software decoding. Direct confirmation of `hwdec-current` is still needed. T156 remains unchecked; the root cause has not been established.
+The maintainer subsequently confirmed that the movie was actively playing throughout the recording. This strengthens the evidence for software decoding. The active decoder was unknown for this earlier run.
 
 ### Follow-up per-client JSON monitoring
 
@@ -100,12 +100,22 @@ during playback. The Flatpak explicitly enables libmpv's Wayland VA-API backend.
 This lets libmpv create a VA display from the native Wayland display supplied
 by the renderer. The DRM backend expects a separate native DRM resource.
 
-After rebuilding, play the previously verified HEVC Main 10 clip and move the
-pointer to reveal the decoder label. Record whether it says **VA-API decoding**
-or **Software decoding**. If it reports VA-API, check the Intel Video engine
-during active playback. The display label identifies libmpv's selected decoder.
-The Video engine measurements and zero-copy verification remain separate
-checks.
+## Confirmed hardware decoding
+
+On 11 December 2026, the Secureblue maintainer reported that the tested HEVC
+Main 10 clip showed **VA-API decoding**. A 5.682-second `intel_gpu_top`
+screencast showed device Video activity with the player listed. The pasted
+JSON contained two complete samples for the same `player` process.
+
+| Sample | Duration (ms) | Device Render/3D | Device Video | Player Video |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1022.44 | 13.12% | 1.91% | 3.79% |
+| 2 | 1024.82 | 10.76% | 1.91% | 3.83% |
+
+These are separate device-wide and per-client counters as reported by
+`intel_gpu_top`. Combined with the libmpv decoder label, the per-client
+Video readings meet the T156 playback check. The comparison covers one
+host and one clip. GPU-surface transfer and zero-copy verification remain open.
 
 ## Reproduction commands
 
@@ -120,4 +130,7 @@ flatpak list --runtime | grep -E 'Platform\\.(GL|VAAPI)'
 
 ## Interpretation and limitations
 
-The results establish that this Meteor Lake host has a functioning Intel VA-API driver and advertises HEVC Main10 and AV1 hardware decode profiles. They do not establish that the sandboxed player uses those profiles, that decoded surfaces remain GPU-resident, or that a given playback session is using hardware decoding. Do not claim hardware playback or zero-copy from `vainfo` alone.
+The Meteor Lake host and Flatpak runtime support VA-API, and the follow-up
+confirms the installed player used hardware decoding for the tested HEVC
+clip. AV1 playback, higher-resolution throughput, controlled software
+fallback, and zero-copy verification remain open.
