@@ -42,6 +42,12 @@ The Subtitles menu shows the current timing offset. Press **Y** to show
 subtitles 200 ms sooner or **U** to show them 200 ms later. The offset resets
 when another video opens.
 
+## Audio tracks
+
+During playback, open **Audio** to switch tracks. The menu shows the selected
+track and any available language tag. Each new video starts with automatic
+audio track selection.
+
 ## Playback controls
 
 Scroll up or down over the video to change volume. The player briefly

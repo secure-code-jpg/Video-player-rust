@@ -28,7 +28,7 @@ use rustix::{
 };
 
 use crate::mpv::{
-    self, Action, Decoder, Event, PlaybackNotice, SubtitleTrack, Wakeup, WindowContext,
+    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, TrackKind, Wakeup, WindowContext,
 };
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -115,6 +115,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     selecting: false,
                     loading_video: false,
                     adding_subtitle: false,
+                    audio_tracks: None,
                     subtitles: Vec::new(),
                     subtitles_dirty: false,
                     subtitle_delay_ms: 0,
@@ -262,7 +263,8 @@ struct PlayerWindow<'a> {
     selecting: bool,
     loading_video: bool,
     adding_subtitle: bool,
-    subtitles: Vec<SubtitleTrack>,
+    audio_tracks: Option<Vec<MediaTrack>>,
+    subtitles: Vec<MediaTrack>,
     subtitles_dirty: bool,
     subtitle_delay_ms: i32,
     idle_cleanup_pending: bool,
@@ -303,6 +305,28 @@ impl PlayerWindow<'_> {
         }
     }
 
+    fn audio_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Audio", |ui| {
+            let Some(render) = &mut self.render else {
+                return;
+            };
+            let tracks = self
+                .audio_tracks
+                .get_or_insert_with(|| render.tracks(TrackKind::Audio));
+            if tracks.is_empty() {
+                ui.label("No audio tracks");
+            }
+            if let Some(track) = track_list(ui, tracks)
+                && !self.loading_video
+            {
+                if let Err(error) = render.select_audio(track) {
+                    self.status = Some(error.to_string());
+                }
+                ui.close();
+            }
+        });
+    }
+
     fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
         let config = egui::containers::menu::MenuConfig::new()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -312,7 +336,7 @@ impl PlayerWindow<'_> {
                 if std::mem::take(&mut self.subtitles_dirty)
                     && let Some(render) = &self.render
                 {
-                    self.subtitles = render.subtitle_tracks();
+                    self.subtitles = render.tracks(TrackKind::Subtitle);
                 }
                 let mut selection = None;
                 if ui
@@ -321,23 +345,9 @@ impl PlayerWindow<'_> {
                 {
                     selection = Some(None);
                 }
-                let track_list_height =
-                    (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
-                egui::ScrollArea::vertical()
-                    .max_height(track_list_height)
-                    .show(ui, |ui| {
-                        for track in &self.subtitles {
-                            let kind = if track.external { "External" } else { "Track" };
-                            let mut label = format!("{kind} {}", track.id);
-                            if let Some(language) = &track.language {
-                                label.push_str(" · ");
-                                label.push_str(language);
-                            }
-                            if ui.selectable_label(track.selected, label).clicked() {
-                                selection = Some(Some(track.id));
-                            }
-                        }
-                    });
+                if let Some(track) = track_list(ui, &self.subtitles) {
+                    selection = Some(Some(track));
+                }
                 if let Some(selection) = selection {
                     if !self.loading_video
                         && let Some(render) = &mut self.render
@@ -513,6 +523,7 @@ impl PlayerWindow<'_> {
         self.controls_hidden = false;
         self.controls_deadline = None;
         self.decoder = None;
+        self.audio_tracks = None;
         self.subtitles.clear();
         self.subtitles_dirty = false;
         self.subtitle_delay_ms = 0;
@@ -600,9 +611,17 @@ impl eframe::App for PlayerWindow<'_> {
                 }
                 Ok(Event::FileLoaded) => {
                     self.playback = PlaybackState::Playing.with_pause(self.paused);
+                    self.audio_tracks = None;
                     self.subtitles_dirty = true;
                 }
-                Ok(Event::SubtitleTracksChanged) => self.subtitles_dirty = true,
+                Ok(Event::TracksChanged) => {
+                    self.audio_tracks = None;
+                    self.subtitles_dirty = true;
+                }
+                Ok(Event::AudioSelected) => {
+                    self.audio_tracks = None;
+                    self.show_notice(PlaybackNotice::AudioSelection);
+                }
                 Ok(Event::SubtitleSelected) => {
                     self.subtitles_dirty = true;
                     self.show_notice(PlaybackNotice::SubtitleSelection);
@@ -798,6 +817,7 @@ impl eframe::App for PlayerWindow<'_> {
                             if ui.button("Fullscreen").clicked() {
                                 Self::fullscreen(ui.ctx(), true);
                             }
+                            self.audio_menu(ui);
                             self.subtitle_menu(ui);
                             ui.label(format!("{}%", self.speed));
                             if let Some(decoder) = self.decoder {
@@ -828,6 +848,27 @@ impl eframe::App for PlayerWindow<'_> {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
+}
+
+fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
+    let height = (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
+    let mut selection = None;
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| {
+            for track in tracks {
+                let kind = if track.external { "External" } else { "Track" };
+                let mut label = format!("{kind} {}", track.id);
+                if let Some(language) = &track.language {
+                    label.push_str(" · ");
+                    label.push_str(language);
+                }
+                if ui.selectable_label(track.selected, label).clicked() {
+                    selection = Some(track.id);
+                }
+            }
+        });
+    selection
 }
 
 fn wheel_volume_change(events: &mut Vec<egui::Event>, remainder: &mut f32) -> i8 {

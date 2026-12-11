@@ -41,6 +41,8 @@ const PAUSE_PROPERTY: u64 = 4;
 const TRACKS_PROPERTY: u64 = 5;
 const SUBTITLE_SELECTION_PROPERTY: u64 = 6;
 const SUBTITLE_DELAY_PROPERTY: u64 = 7;
+const AUDIO_SELECTION_PROPERTY: u64 = 8;
+const SELECT_AUDIO_REPLY: u64 = 4;
 const ADD_SUBTITLE_REPLY: u64 = 1;
 const LOAD_VIDEO_REPLY: u64 = 2;
 const SELECT_SUBTITLE_REPLY: u64 = 3;
@@ -88,8 +90,9 @@ pub(crate) enum Event {
     Paused(bool),
     CommandFailed(String),
     PlaybackError(String),
-    SubtitleTracksChanged,
+    TracksChanged,
     SubtitleSelected,
+    AudioSelected,
     SubtitleDelay(i32),
     SubtitleAdded(Result<(), String>),
     Other,
@@ -110,7 +113,13 @@ fn decoder_from_mpv(value: &CStr) -> Decoder {
     }
 }
 
-pub(crate) struct SubtitleTrack {
+#[derive(Clone, Copy)]
+pub(crate) enum TrackKind {
+    Audio,
+    Subtitle,
+}
+
+pub(crate) struct MediaTrack {
     pub(crate) id: i64,
     pub(crate) language: Option<String>,
     pub(crate) external: bool,
@@ -191,6 +200,7 @@ pub(crate) enum PlaybackNotice {
     Pause(bool),
     Fullscreen(bool),
     SubtitleSelection,
+    AudioSelection,
 }
 
 const RENDER_END: c_uint = 0;
@@ -576,6 +586,7 @@ impl WindowContext {
             PlaybackNotice::Pause(false) => c"Playing",
             PlaybackNotice::Fullscreen(true) => c"Fullscreen",
             PlaybackNotice::Fullscreen(false) => c"Windowed",
+            PlaybackNotice::AudioSelection => c"Audio: ${current-tracks/audio/id:Off}",
             PlaybackNotice::SubtitleSelection => c"Subtitles: ${current-tracks/sub/id:Off}",
         };
         self.client.queue_command(
@@ -600,6 +611,7 @@ impl WindowContext {
                 (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
                 (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
                 (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
+                (AUDIO_SELECTION_PROPERTY, c"aid", MPV_FORMAT_NONE),
                 (TRACKS_PROPERTY, c"track-list", MPV_FORMAT_NONE),
                 (SUBTITLE_SELECTION_PROPERTY, c"sid", MPV_FORMAT_NONE),
                 (SUBTITLE_DELAY_PROPERTY, c"sub-delay", MPV_FORMAT_DOUBLE),
@@ -659,23 +671,35 @@ impl WindowContext {
         Ok(())
     }
 
-    pub(crate) fn subtitle_tracks(&self) -> Vec<SubtitleTrack> {
+    pub(crate) fn tracks(&self, kind: TrackKind) -> Vec<MediaTrack> {
         let count = self.client.int_property("track-list/count").unwrap_or(0);
         (0..count.min(MAX_TRACKS_SCANNED))
-            .filter_map(|index| self.client.subtitle_track(index))
+            .filter_map(|index| self.client.track(index, kind))
             .collect()
     }
 
     pub(crate) fn select_subtitle(&mut self, track: Option<i64>) -> io::Result<()> {
+        self.select_track(TrackKind::Subtitle, track)
+    }
+
+    pub(crate) fn select_audio(&mut self, track: i64) -> io::Result<()> {
+        self.select_track(TrackKind::Audio, Some(track))
+    }
+
+    fn select_track(&mut self, kind: TrackKind, track: Option<i64>) -> io::Result<()> {
+        let (reply, property) = match kind {
+            TrackKind::Subtitle => (SELECT_SUBTITLE_REPLY, c"sid"),
+            TrackKind::Audio => (SELECT_AUDIO_REPLY, c"aid"),
+        };
         let value = match track {
             Some(id) => CString::new(id.to_string()).map_err(io::Error::other)?,
             None => c"no".to_owned(),
         };
         self.client.queue_command(
-            SELECT_SUBTITLE_REPLY,
+            reply,
             [
                 c"set".as_ptr(),
-                c"sid".as_ptr(),
+                property.as_ptr(),
                 value.as_ptr(),
                 ptr::null(),
             ],
@@ -862,7 +886,7 @@ impl Client {
             uri.as_ptr(),
             c"replace".as_ptr(),
             c"-1".as_ptr(),
-            c"sid=no,sub-delay=0".as_ptr(),
+            c"aid=auto,sid=no,sub-delay=0".as_ptr(),
             ptr::null(),
         ];
         self.queue_command(LOAD_VIDEO_REPLY, args)
@@ -922,17 +946,23 @@ impl Client {
         Some(result)
     }
 
-    fn subtitle_track(&self, index: i64) -> Option<SubtitleTrack> {
+    fn track(&self, index: i64, kind: TrackKind) -> Option<MediaTrack> {
         let prefix = format!("track-list/{index}");
-        if !self.string_property(&format!("{prefix}/type"), |value| value == b"sub")? {
+        let stream_type: &[u8] = match kind {
+            TrackKind::Audio => b"audio",
+            TrackKind::Subtitle => b"sub",
+        };
+        if !self.string_property(&format!("{prefix}/type"), |value| value == stream_type)? {
             return None;
         }
-        if !self.string_property(&format!("{prefix}/codec"), |value| {
-            matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa")
-        })? {
+        if matches!(kind, TrackKind::Subtitle)
+            && !self.string_property(&format!("{prefix}/codec"), |value| {
+                matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa")
+            })?
+        {
             return None;
         }
-        Some(SubtitleTrack {
+        Some(MediaTrack {
             id: self
                 .int_property(&format!("{prefix}/id"))
                 .filter(|id| *id > 0)?,
@@ -973,6 +1003,7 @@ impl Client {
                 Ok(match event.reply_userdata {
                     LOAD_VIDEO_REPLY => Event::VideoLoadReply(result),
                     ADD_SUBTITLE_REPLY => Event::SubtitleAdded(result),
+                    SELECT_AUDIO_REPLY if result.is_ok() => Event::AudioSelected,
                     SELECT_SUBTITLE_REPLY if result.is_ok() => Event::SubtitleSelected,
                     _ => result.err().map_or(Event::Other, Event::CommandFailed),
                 })
@@ -1030,7 +1061,9 @@ fn subtitle_language(value: &[u8]) -> Option<String> {
 
 fn property_event(id: u64, property: &EventProperty) -> Event {
     match (id, property.format) {
-        (TRACKS_PROPERTY | SUBTITLE_SELECTION_PROPERTY, _) => Event::SubtitleTracksChanged,
+        (TRACKS_PROPERTY | SUBTITLE_SELECTION_PROPERTY | AUDIO_SELECTION_PROPERTY, _) => {
+            Event::TracksChanged
+        }
         (DECODER_PROPERTY, MPV_FORMAT_STRING) => {
             // SAFETY: This format supplies a char* to a NUL-terminated string
             // with the enclosing event's lifetime.

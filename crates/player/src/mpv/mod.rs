@@ -3,7 +3,8 @@
 mod ffi;
 
 pub(crate) use ffi::{
-    Action, Decoder, Event, GlResolver, PlaybackNotice, SubtitleTrack, Wakeup, WindowContext,
+    Action, Decoder, Event, GlResolver, MediaTrack, PlaybackNotice, TrackKind, Wakeup,
+    WindowContext,
 };
 
 use std::{ffi::c_void, io, ptr::NonNull};
