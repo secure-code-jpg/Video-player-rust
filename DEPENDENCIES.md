@@ -26,11 +26,11 @@ Prefer maintained runtime libraries. Record the resolved versions, build options
 ## Stable release review on 11 December 2026
 
 All seven direct Rust pins matched crates.io's latest stable versions. The
-pinned Rust 1.100.1 toolchain matched the stable channel. Cargo's lockfile
-update dry run reported zero changes compatible with the current manifest
-constraints and toolchain. Cargo Deny 0.22.3 reported `advisories ok` for the
-locked x86-64 graph with all workspace features enabled against RustSec
-database revision `b6bd079`.
+pinned Rust 1.100.1 toolchain matched the stable channel. Cargo updated the
+compatible build dependencies `cc` to 1.14.0 and `find-msvc-tools` to 0.1.18
+in the lockfile and the Flatpak source list. Cargo Deny 0.22.3 reported
+`advisories ok` for the locked x86-64 graph with all workspace features
+enabled against RustSec database revision `9af89d8`.
 
 The native pins also matched the latest stable releases checked. The versions
 were libmpv 0.42.0, FFmpeg 9.1, libass 0.17.5, libplacebo 7.387.0, hwdata
@@ -42,6 +42,10 @@ needed by libmpv's Wayland VA-API backend.
 
 This review covers RustSec advisories in the resolved Rust graph. The native
 and runtime advisory review and installed binary inventory remain open.
+
+The manifest requires Flatpak 1.18.6 on the 1.18 series and 1.19.4 on the 1.19
+series to select the releases with patched Spawn portal handling.
+[Flatpak Spawn advisory](https://github.com/flatpak/flatpak/security/advisories/GHSA-5jrj-948r-2wx6)
 
 ## Freedesktop SDK 26.08 native inventory
 
