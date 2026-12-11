@@ -31,7 +31,7 @@ pub enum Incoming {
     Subtitle(OwnedFd),
 }
 
-/// Send exactly one control packet, optionally with its subtitle descriptor.
+/// Send exactly one control packet, optionally with its media descriptor.
 /// A full socket queue reaches its configured deadline and returns `WouldBlock`.
 pub fn send_control(
     socket: impl AsFd,
@@ -48,7 +48,7 @@ pub fn send_control(
             "The packet and descriptor do not match.",
         ));
     }
-    let mut payload = Vec::with_capacity(3);
+    let mut payload = [0; MAX_PACKET_BYTES];
     let packet = message.encode(&mut payload);
     let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = SendAncillaryBuffer::new(&mut storage);
@@ -281,7 +281,7 @@ mod tests {
         );
 
         let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
-        let mut bytes = Vec::new();
+        let mut bytes = [0; MAX_PACKET_BYTES];
         let packet = Message::Ready.encode(&mut bytes);
         let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut ancillary = SendAncillaryBuffer::new(&mut storage);
@@ -328,7 +328,7 @@ mod tests {
         let (launcher, worker) = control_socket_pair()?;
         let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
         let descriptors = [source.as_fd(); 3];
-        let mut bytes = [0; 3];
+        let mut bytes = [0; MAX_PACKET_BYTES];
         let packet = Message::SubtitleDescriptor.encode(&mut bytes);
         let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
         let mut ancillary = SendAncillaryBuffer::new(&mut storage);

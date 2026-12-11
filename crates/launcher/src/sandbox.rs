@@ -26,6 +26,7 @@ const PORTAL_METHOD_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const TERMINATION_GRACE: Duration = Duration::from_secs(2);
+const MAX_DISCARDED_REQUESTS: usize = 16;
 
 const CLEAR_ENV: u32 = 1;
 const SANDBOX: u32 = 4;
@@ -113,7 +114,11 @@ impl fmt::Display for Error {
                 )
             }
             Self::WorkerFailed(message) => {
-                write!(formatter, "The sandboxed player failed: {}", message.escape_debug())
+                write!(
+                    formatter,
+                    "The sandboxed player failed: {}",
+                    message.escape_debug()
+                )
             }
         }
     }
@@ -194,25 +199,28 @@ async fn supervise_worker(
     connection: &Connection,
     runtime: &SharedRuntime,
 ) -> Result<WorkerOutcome, Error> {
-    let event = runtime
-        .timeout(STARTUP_TIMEOUT, player_event(signals, pid))
+    let control = AsyncIo::new(runtime, File::from(control)).map_err(Error::ControlSocket)?;
+    let (event, ready) = runtime
+        .timeout(STARTUP_TIMEOUT, async {
+            let event = player_event(signals, pid).await?;
+            let ready = control
+                .read_with(|socket| protocol::receive_control(socket, Sender::Worker))
+                .await
+                .map_err(Error::ControlSocket)
+                .and_then(confirm_worker_ready);
+            Ok::<_, Error>((event, ready))
+        })
         .await
         .map_err(|_| Error::StartupTimedOut)??;
     if let PlayerEvent::Exited(status) = event {
-        let ready = confirm_worker_ready(&control);
         let status = match ready {
-            Ok(()) => exit_result(status),
-            Err(Error::WorkerFailed(message)) => Err(Error::WorkerFailed(message)),
-            Err(Error::MissingReady) => match exit_result(status) {
-                Err(error) => Err(error),
-                Ok(()) => Err(Error::MissingReady),
-            },
-            Err(error) => Err(error),
+            Err(Error::MissingReady) => exit_result(status).and(Err(Error::MissingReady)),
+            result => result.and_then(|()| exit_result(status)),
         };
         return Ok(WorkerOutcome::Exited(status));
     }
 
-    match confirm_worker_ready(&control) {
+    match ready {
         Ok(()) => {}
         Err(Error::MissingReady) => {
             // The socket can close before the portal delivers SpawnExited.
@@ -230,7 +238,6 @@ async fn supervise_worker(
         }
         Err(error) => return Err(error),
     }
-    let control = AsyncIo::new(runtime, File::from(control)).map_err(Error::ControlSocket)?;
     let mut exit = pin!(wait_for_exit(signals, pid));
     let mut requests = pin!(serve_requests(&control, runtime, async |kind| {
         let mut chooser = Chooser::new(connection, runtime).await?;
@@ -257,9 +264,7 @@ async fn receive_request(control: &AsyncIo<File, Shared>) -> Result<Option<Selec
     match incoming {
         Some(Incoming::Control(Message::RequestOpenVideo)) => Ok(Some(SelectionKind::Video)),
         Some(Incoming::Control(Message::RequestOpenSubtitle)) => Ok(Some(SelectionKind::Subtitle)),
-        Some(Incoming::Control(Message::WorkerError(message))) => {
-            Err(Error::WorkerFailed(message))
-        }
+        Some(Incoming::Control(Message::WorkerError(message))) => Err(Error::WorkerFailed(message)),
         Some(Incoming::Control(Message::Closing)) | None => Ok(None),
         _ => Err(Error::ControlSocket(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -276,9 +281,20 @@ async fn serve_requests(
     while let Some(kind) = receive_request(control).await? {
         let mut selection = pin!(select(kind));
         let closed = async {
-            // Discard requests received while a chooser is already pending.
-            while receive_request(control).await?.is_some() {}
-            Ok::<(), Error>(())
+            // Tolerate a small burst while a chooser is already pending, but
+            // prevent a worker from endlessly keeping the launcher ready to read.
+            for _ in 0..MAX_DISCARDED_REQUESTS {
+                if receive_request(control).await?.is_none() {
+                    return Ok(());
+                }
+            }
+            if receive_request(control).await?.is_none() {
+                return Ok(());
+            }
+            Err(Error::ControlSocket(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Too many concurrent file selection requests.",
+            )))
         };
         let mut closed = pin!(closed);
         let picked = poll_fn(|context| {
@@ -306,7 +322,11 @@ async fn serve_requests(
             .timeout(
                 CONTROL_SEND_TIMEOUT,
                 control.write_with(|socket| {
-                    protocol::send_control(socket, reply.clone(), descriptor.as_ref().map(AsFd::as_fd))
+                    protocol::send_control(
+                        socket,
+                        reply.clone(),
+                        descriptor.as_ref().map(AsFd::as_fd),
+                    )
                 }),
             )
             .await
@@ -316,9 +336,7 @@ async fn serve_requests(
     Ok(WorkerOutcome::Closing)
 }
 
-fn confirm_worker_ready(control: &OwnedFd) -> Result<(), Error> {
-    let incoming = protocol::receive_control(control, protocol::Sender::Worker)
-        .map_err(Error::ControlSocket)?;
+fn confirm_worker_ready(incoming: Option<Incoming>) -> Result<(), Error> {
     match incoming {
         Some(protocol::Incoming::Control(protocol::Message::Ready)) => Ok(()),
         Some(protocol::Incoming::Control(protocol::Message::WorkerError(message))) => {
@@ -554,10 +572,37 @@ mod tests {
             None,
         )
         .unwrap();
+        let incoming = protocol::receive_control(&launcher, Sender::Worker).unwrap();
         assert!(matches!(
-            confirm_worker_ready(&launcher),
+            confirm_worker_ready(incoming),
             Err(Error::WorkerFailed(message)) if message == "libmpv initialization failed"
         ));
+    }
+
+    #[test]
+    fn limits_concurrent_selection_requests() {
+        zbus::block_on(async {
+            let runtime = SharedRuntime::current().unwrap();
+            let (launcher, worker) = protocol::control_socket_pair().unwrap();
+            let launcher = AsyncIo::new(&runtime, File::from(launcher)).unwrap();
+            // The first request opens the chooser. The rest arrive while it is pending.
+            for _ in 0..MAX_DISCARDED_REQUESTS + 2 {
+                protocol::send_control(&worker, Message::RequestOpenVideo, None).unwrap();
+            }
+            let result = runtime
+                .timeout(
+                    Duration::from_secs(2),
+                    serve_requests(&launcher, &runtime, async |_| {
+                        std::future::pending::<Result<Option<OwnedFd>, SelectionError>>().await
+                    }),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                result,
+                Err(Error::ControlSocket(error)) if error.kind() == io::ErrorKind::InvalidData
+            ));
+        });
     }
 
     #[test]
@@ -585,7 +630,9 @@ mod tests {
                 };
                 let mut contents = String::new();
                 use std::io::Read;
-                File::from(descriptor).read_to_string(&mut contents).unwrap();
+                File::from(descriptor)
+                    .read_to_string(&mut contents)
+                    .unwrap();
                 assert!(contents.starts_with("Name:"));
                 assert_eq!(selections.get(), 1);
                 protocol::send_control(worker.get_ref(), Message::Closing, None).unwrap();

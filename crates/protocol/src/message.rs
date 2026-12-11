@@ -66,8 +66,12 @@ impl Error for DecodeError {}
 
 impl Message {
     /// Encode a message into a caller-owned buffer.
-    pub fn encode(self, buffer: &mut Vec<u8>) -> &[u8] {
-        let opcode = match &self {
+    pub(crate) fn encode<'buffer>(
+        &self,
+        buffer: &'buffer mut [u8; crate::MAX_PACKET_BYTES],
+    ) -> &'buffer [u8] {
+        buffer[0] = VERSION;
+        buffer[1] = match self {
             Self::Ready => 1,
             Self::RequestOpenVideo => 2,
             Self::RequestOpenSubtitle => 3,
@@ -79,15 +83,15 @@ impl Message {
             Self::WorkerError(_) => 9,
             Self::VideoDescriptor => 10,
         };
-        buffer.clear();
-        buffer.extend_from_slice(&[VERSION, opcode]);
-        match self {
+        let payload = &mut buffer[2..];
+        let length = match self {
             Self::SelectionFailed(error) => {
-                buffer.push(match error {
+                payload[0] = match error {
                     SelectionError::PortalUnavailable => 1,
                     SelectionError::InvalidSelection => 2,
                     SelectionError::FileUnavailable => 3,
-                });
+                };
+                1
             }
             Self::WorkerError(message) => {
                 let message = if message.is_empty() {
@@ -95,15 +99,16 @@ impl Message {
                 } else {
                     message.as_str()
                 };
-                let mut end = message.len().min(crate::MAX_PACKET_BYTES - buffer.len());
+                let mut end = message.len().min(payload.len());
                 while !message.is_char_boundary(end) {
                     end -= 1;
                 }
-                buffer.extend_from_slice(&message.as_bytes()[..end]);
+                payload[..end].copy_from_slice(&message.as_bytes()[..end]);
+                end
             }
-            _ => {}
-        }
-        buffer
+            _ => 0,
+        };
+        &buffer[..2 + length]
     }
 
     /// Reject unknown versions, opcodes, enum values, and trailing data.
@@ -158,21 +163,24 @@ mod tests {
             Message::WorkerError("libmpv initialization failed".to_owned()),
             Message::VideoDescriptor,
         ];
-        let mut buffer = Vec::new();
+        let mut buffer = [0; crate::MAX_PACKET_BYTES];
         for message in messages {
-            let packet = message.clone().encode(&mut buffer);
+            let packet = message.encode(&mut buffer);
             assert_eq!(Message::decode(packet), Ok(message));
         }
     }
 
     #[test]
     fn worker_error_packets_are_bounded_without_splitting_utf8() {
-        let message = Message::WorkerError("é".repeat(crate::MAX_PACKET_BYTES));
-        let mut buffer = Vec::new();
+        let message = Message::WorkerError("€".repeat(crate::MAX_PACKET_BYTES));
+        let mut buffer = [0; crate::MAX_PACKET_BYTES];
         let packet = message.encode(&mut buffer);
-        assert_eq!(packet.len(), crate::MAX_PACKET_BYTES);
+        assert_eq!(packet.len(), crate::MAX_PACKET_BYTES - 2);
         assert!(std::str::from_utf8(packet).is_ok());
-        assert!(matches!(Message::decode(packet), Ok(Message::WorkerError(_))));
+        assert!(matches!(
+            Message::decode(packet),
+            Ok(Message::WorkerError(_))
+        ));
     }
 
     #[test]
@@ -184,9 +192,15 @@ mod tests {
             Message::decode(&[2, 1]),
             Err(DecodeError::UnsupportedVersion(2))
         );
-        assert_eq!(Message::decode(&[1, 11]), Err(DecodeError::UnknownOpcode(11)));
+        assert_eq!(
+            Message::decode(&[1, 11]),
+            Err(DecodeError::UnknownOpcode(11))
+        );
         assert_eq!(Message::decode(&[1, 9]), Err(DecodeError::InvalidLength));
-        assert_eq!(Message::decode(&[1, 9, 0xff]), Err(DecodeError::InvalidUtf8));
+        assert_eq!(
+            Message::decode(&[1, 9, 0xff]),
+            Err(DecodeError::InvalidUtf8)
+        );
         assert_eq!(
             Message::decode(&[1, 6, 4]),
             Err(DecodeError::InvalidSelectionError(4))
