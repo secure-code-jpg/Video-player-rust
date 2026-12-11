@@ -8,7 +8,7 @@ use std::{
     os::fd::{AsFd, BorrowedFd},
     sync::{
         Arc, OnceLock,
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -27,9 +27,12 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{self, Action, Decoder, Event, SubtitleTrack, WindowContext};
+use crate::mpv::{self, Action, Decoder, Event, SubtitleTrack, Wakeup, WindowContext};
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_PLAYBACK_EVENTS_PER_PASS: usize = 64;
+// In the pinned egui, a zero-delay request also schedules a second pass.
+const PLAYBACK_PASS_DELAY: Duration = Duration::from_micros(1);
 
 pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
     thread::scope(|scope| {
@@ -60,11 +63,36 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                 let render = mpv::open_window_context(display.display, resolver)?;
 
                 let endpoint = control.as_fd().try_clone_to_owned()?;
-                let wakeup = render.wakeup().as_fd().try_clone_to_owned()?;
+                let wakeup = render.wakeup();
                 let context = creation.egui_ctx.clone();
+                let paint_error = Arc::new(OnceLock::new());
+                let video_paint = {
+                    let target = render.target();
+                    let error = Arc::clone(&paint_error);
+                    let context = context.clone();
+                    Arc::new(CallbackFn::new(move |info, painter| {
+                        let [width, height] = info.screen_size_px;
+                        let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height))
+                        else {
+                            return;
+                        };
+                        let result = if painter.intermediate_fbo().is_some() {
+                            Err(io::Error::other(
+                                "Glow did not provide the default framebuffer.",
+                            ))
+                        } else {
+                            target.paint(painter.gl(), width, height)
+                        };
+                        if let Err(failure) = result
+                            && error.set(failure).is_ok()
+                        {
+                            context.request_repaint_after(PLAYBACK_PASS_DELAY);
+                        }
+                    }))
+                };
                 let (selections, responses) = mpsc::sync_channel(1);
                 listener = Some(thread::Builder::new().spawn_scoped(scope, move || {
-                    let result = monitor(endpoint, wakeup, &context, &selections);
+                    let result = monitor(endpoint, &wakeup, &context, &selections);
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
                     result
                 })?);
@@ -78,8 +106,11 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     control: control.as_fd(),
                     responses,
                     selecting: false,
+                    loading_video: false,
                     adding_subtitle: false,
                     subtitles: Vec::new(),
+                    subtitles_dirty: false,
+                    idle_cleanup_pending: false,
                     status: None,
                     decoder: None,
                     speed: 100,
@@ -87,7 +118,8 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     duration: None,
                     scrub: None,
                     playback_error: playback_error_ref,
-                    paint_error: Arc::new(OnceLock::new()),
+                    paint_error,
+                    video_paint,
                 }))
             }),
         );
@@ -123,14 +155,14 @@ impl Drop for CancelListener<'_> {
 
 fn monitor(
     control: impl AsFd,
-    wakeup: impl AsFd,
+    wakeup: &Wakeup,
     context: &egui::Context,
     selections: &SyncSender<PlayerResponse>,
 ) -> io::Result<()> {
     loop {
         let mut descriptors = [
             PollFd::new(&control, PollFlags::IN),
-            PollFd::new(&wakeup, PollFlags::IN),
+            PollFd::new(wakeup, PollFlags::IN),
         ];
         match poll(&mut descriptors, None) {
             Err(Errno::INTR) => continue,
@@ -144,6 +176,7 @@ fn monitor(
         {
             return Err(io::Error::other("The window event source failed."));
         }
+        let mut repaint = false;
         if control_events.intersects(PollFlags::IN | PollFlags::HUP) {
             let response = match protocol::receive_control(&control, Sender::Launcher)? {
                 None | Some(Incoming::Control(Message::Shutdown)) => return Ok(()),
@@ -164,16 +197,22 @@ fn monitor(
                     ));
                 }
             };
-            let _ = selections.try_send(response);
-            context.request_repaint();
+            match selections.try_send(response) {
+                Ok(()) => repaint = true,
+                Err(TrySendError::Disconnected(_)) => return Ok(()),
+                Err(TrySendError::Full(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unexpected second file selection response.",
+                    ));
+                }
+            }
         }
         if render_events.contains(PollFlags::IN) {
-            let mut counter = [0; size_of::<u64>()];
-            match rustix::io::read(&wakeup, &mut counter) {
-                Ok(_) | Err(Errno::AGAIN | Errno::INTR) => {}
-                Err(error) => return Err(error.into()),
-            }
-            context.request_repaint();
+            repaint |= wakeup.acknowledge()?;
+        }
+        if repaint {
+            context.request_repaint_after(PLAYBACK_PASS_DELAY);
         }
     }
 }
@@ -211,8 +250,11 @@ struct PlayerWindow<'a> {
     control: BorrowedFd<'a>,
     responses: Receiver<PlayerResponse>,
     selecting: bool,
+    loading_video: bool,
     adding_subtitle: bool,
     subtitles: Vec<SubtitleTrack>,
+    subtitles_dirty: bool,
+    idle_cleanup_pending: bool,
     status: Option<String>,
     decoder: Option<Decoder>,
     speed: u16,
@@ -221,6 +263,7 @@ struct PlayerWindow<'a> {
     scrub: Option<f64>,
     playback_error: &'a RefCell<Option<io::Error>>,
     paint_error: Arc<OnceLock<io::Error>>,
+    video_paint: Arc<CallbackFn>,
 }
 
 impl PlayerWindow<'_> {
@@ -228,8 +271,15 @@ impl PlayerWindow<'_> {
         self.choose(context, Message::RequestOpenVideo);
     }
 
+    fn can_choose(&self) -> bool {
+        !self.selecting
+            && !self.loading_video
+            && !self.adding_subtitle
+            && self.playback != PlaybackState::Loading
+    }
+
     fn choose(&mut self, context: &egui::Context, request: Message) {
-        if self.selecting || self.adding_subtitle || self.playback == PlaybackState::Loading {
+        if !self.can_choose() {
             return;
         }
         match protocol::send_control(self.control, request, None) {
@@ -243,6 +293,11 @@ impl PlayerWindow<'_> {
 
     fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Subtitles", |ui| {
+            if std::mem::take(&mut self.subtitles_dirty)
+                && let Some(render) = &self.render
+            {
+                self.subtitles = render.subtitle_tracks();
+            }
             let mut selection = None;
             if ui
                 .selectable_label(!self.subtitles.iter().any(|track| track.selected), "Off")
@@ -274,10 +329,7 @@ impl PlayerWindow<'_> {
                 ui.close();
             }
             if ui
-                .add_enabled(
-                    !self.selecting && !self.adding_subtitle,
-                    egui::Button::new("Open subtitle…"),
-                )
+                .add_enabled(self.can_choose(), egui::Button::new("Open subtitle…"))
                 .clicked()
             {
                 self.choose(ui.ctx(), Message::RequestOpenSubtitle);
@@ -363,11 +415,10 @@ impl PlayerWindow<'_> {
         let Some(duration) = self.duration.filter(|duration| *duration > 0.0) else {
             return;
         };
-        let mut position = self
-            .scrub
-            .or(self.position)
-            .unwrap_or_default()
-            .clamp(0.0, duration);
+        let Some(position) = self.scrub.or(self.position) else {
+            return;
+        };
+        let mut position = position.clamp(0.0, duration);
         ui.horizontal_wrapped(|ui| {
             ui.label(format_time(position));
             let slider = ui.add(egui::Slider::new(&mut position, 0.0..=duration).show_value(false));
@@ -389,9 +440,23 @@ impl PlayerWindow<'_> {
         self.controls_deadline = None;
         self.decoder = None;
         self.subtitles.clear();
+        self.subtitles_dirty = false;
+        self.idle_cleanup_pending = false;
         self.position = None;
         self.duration = None;
         self.scrub = None;
+    }
+
+    fn observe_position(&mut self, context: &egui::Context, enabled: bool) {
+        if !enabled {
+            self.position = None;
+            self.scrub = None;
+        }
+        if let Some(render) = &mut self.render
+            && let Err(error) = render.observe_position(enabled)
+        {
+            self.fail(context, error);
+        }
     }
 
     fn fail(&self, context: &egui::Context, error: io::Error) {
@@ -420,10 +485,7 @@ impl eframe::App for PlayerWindow<'_> {
                 }
                 PlayerResponse::Video(media) => {
                     match self.render.as_mut().map(|render| render.load(media)) {
-                        Some(Ok(())) => {
-                            self.reset_playback(PlaybackState::Loading);
-                            self.status = None;
-                        }
+                        Some(Ok(())) => self.loading_video = true,
                         Some(Err(error)) => self.status = Some(error.to_string()),
                         None => {
                             self.reset_playback(PlaybackState::Error);
@@ -437,23 +499,42 @@ impl eframe::App for PlayerWindow<'_> {
             self.fail(context, io::Error::other(error.to_string()));
             return;
         }
-        let mut refresh_subtitles = false;
-        while let Some(event) = self.render.as_mut().map(WindowContext::next_event) {
+        let mut remaining = MAX_PLAYBACK_EVENTS_PER_PASS;
+        while remaining > 0
+            && let Some(event) = self.render.as_mut().map(WindowContext::next_event)
+        {
+            remaining -= 1;
             match event {
                 Ok(Event::Empty) => break,
                 Ok(Event::Other | Event::FileReplaced) => {}
+                Ok(Event::VideoLoadReply(result)) => {
+                    self.loading_video = false;
+                    match result {
+                        Ok(()) => {
+                            self.reset_playback(PlaybackState::Loading);
+                            self.status = None;
+                        }
+                        Err(error) => {
+                            self.status = Some(format!("Could not open the video: {error}"));
+                        }
+                    }
+                }
+                Ok(Event::Idle) => {
+                    self.idle_cleanup_pending =
+                        matches!(self.playback, PlaybackState::Ended | PlaybackState::Error);
+                }
                 Ok(Event::FileLoaded) => {
                     self.playback = PlaybackState::Playing.with_pause(self.paused);
-                    refresh_subtitles = true;
+                    self.subtitles_dirty = true;
                 }
-                Ok(Event::SubtitleTracksChanged) => refresh_subtitles = true,
+                Ok(Event::SubtitleTracksChanged) => self.subtitles_dirty = true,
                 Ok(Event::SubtitleAdded(result)) => {
                     self.adding_subtitle = false;
                     if self.playback.can_control() {
                         if let Err(error) = result {
                             self.status = Some(format!("Could not open the subtitle: {error}"));
                         }
-                        refresh_subtitles = true;
+                        self.subtitles_dirty = true;
                     }
                 }
                 Ok(Event::Decoder(decoder)) => self.decoder = decoder,
@@ -484,41 +565,35 @@ impl eframe::App for PlayerWindow<'_> {
                 }
             }
         }
-        if refresh_subtitles
-            && self.playback.can_control()
+        if remaining == 0 {
+            context.request_repaint_after(PLAYBACK_PASS_DELAY);
+        }
+        if self.idle_cleanup_pending
             && let Some(render) = &self.render
         {
-            self.subtitles = render.subtitle_tracks();
+            match render.release_idle_video() {
+                Ok(released) => self.idle_cleanup_pending = !released,
+                Err(error) => {
+                    self.idle_cleanup_pending = false;
+                    self.fail(context, error);
+                }
+            }
+        }
+        if context.input(|input| input.viewport().visible() == Some(false)) {
+            self.observe_position(context, false);
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.playback.can_control()
-            && let Some(render) = &self.render
+            || self
+                .render
+                .as_ref()
+                .is_some_and(WindowContext::replacing_video)
         {
-            let target = render.target();
-            let error = self.paint_error.clone();
-            let context = ui.ctx().clone();
             ui.painter().add(egui::PaintCallback {
                 rect: ui.clip_rect(),
-                callback: Arc::new(CallbackFn::new(move |info, painter| {
-                    let [width, height] = info.screen_size_px;
-                    if painter.intermediate_fbo().is_some() {
-                        let _ = error.set(io::Error::other(
-                            "Glow did not provide the default framebuffer.",
-                        ));
-                        context.request_repaint();
-                        return;
-                    }
-                    let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height))
-                    else {
-                        return;
-                    };
-                    if let Err(failure) = target.paint(painter.gl(), width, height) {
-                        let _ = error.set(failure);
-                        context.request_repaint();
-                    }
-                })),
+                callback: self.video_paint.clone(),
             });
         }
 
@@ -543,6 +618,7 @@ impl eframe::App for PlayerWindow<'_> {
         let auto_hide = self.playback == PlaybackState::Playing
             && !self.controls_hidden
             && !self.selecting
+            && !self.loading_video
             && !self.adding_subtitle
             && !egui::Popup::is_any_open(ui.ctx())
             && self.status.is_none();
@@ -558,11 +634,13 @@ impl eframe::App for PlayerWindow<'_> {
         {
             ui.ctx().request_repaint_after(remaining);
         }
-        if self.playback.can_control()
-            && (self.controls_hidden || automatically_hidden)
+        let hide_playback_controls = (self.controls_hidden || automatically_hidden)
             && !self.selecting
-            && self.status.is_none()
-        {
+            && !self.loading_video
+            && self.status.is_none();
+        let playback_active = self.playback.can_control();
+        self.observe_position(ui.ctx(), playback_active && !hide_playback_controls);
+        if playback_active && hide_playback_controls {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             return;
         }
@@ -571,17 +649,12 @@ impl eframe::App for PlayerWindow<'_> {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             if ui
-                .add_enabled(
-                    !self.selecting
-                        && !self.adding_subtitle
-                        && self.playback != PlaybackState::Loading,
-                    egui::Button::new("Open"),
-                )
+                .add_enabled(self.can_choose(), egui::Button::new("Open"))
                 .clicked()
             {
                 self.open(ui.ctx());
             }
-            if self.playback == PlaybackState::Loading {
+            if self.loading_video || self.playback == PlaybackState::Loading {
                 ui.label("Loading video…");
             }
             if let Some(status) = &self.status {
@@ -715,13 +788,6 @@ mod tests {
             assert_eq!(is_hide_controls_press(&event), expected);
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CONTROLS_TIMEOUT, PlaybackState, controls_deadline, format_time};
-    use std::time::Instant;
-
     #[test]
     fn idle_and_loading_states_ignore_pause_notifications() {
         for state in [

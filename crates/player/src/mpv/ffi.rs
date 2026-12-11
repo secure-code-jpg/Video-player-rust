@@ -7,23 +7,28 @@ use std::{
     fs::File,
     io,
     mem::ManuallyDrop,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     panic::catch_unwind,
     ptr::{self, NonNull},
     sync::{
         Arc,
-        atomic::{AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
     },
     thread::{self, ThreadId},
 };
 
 use eframe::glow::{self, HasContext};
-use rustix::event::{EventfdFlags, eventfd};
+use rustix::{
+    event::{EventfdFlags, eventfd},
+    io::Errno,
+};
 
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
 const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
+const MPV_EVENT_TICK: c_uint = 14;
 const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
+const MPV_EVENT_QUEUE_OVERFLOW: c_uint = 24;
 const MPV_FORMAT_NONE: c_int = 0;
 const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_FLAG: c_int = 3;
@@ -36,10 +41,12 @@ const PAUSE_PROPERTY: u64 = 4;
 const TRACKS_PROPERTY: u64 = 5;
 const SUBTITLE_SELECTION_PROPERTY: u64 = 6;
 const ADD_SUBTITLE_REPLY: u64 = 1;
+const LOAD_VIDEO_REPLY: u64 = 2;
 const MAX_TRACKS_SCANNED: i64 = 64;
 const MAX_EXTERNAL_SUBTITLES: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
+const MPV_EVENT_IDLE: c_uint = 11;
 const MPV_END_FILE_REASON_EOF: c_uint = 0;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
 
@@ -74,6 +81,8 @@ pub(crate) enum Event {
     FileLoaded,
     FileEnded,
     FileReplaced,
+    VideoLoadReply(Result<(), String>),
+    Idle,
     Decoder(Option<Decoder>),
     Position(Option<f64>),
     Duration(Option<f64>),
@@ -114,6 +123,50 @@ struct ExternalSubtitles {
     playback_ended: bool,
 }
 
+enum PendingVideo {
+    AwaitingReply(File),
+    Replacing(File),
+}
+
+#[derive(Default)]
+struct VideoDescriptors {
+    current: Option<File>,
+    pending: Option<PendingVideo>,
+}
+
+impl VideoDescriptors {
+    fn complete_load(&mut self, accepted: bool) -> io::Result<()> {
+        let file = match self.pending.take() {
+            Some(PendingVideo::AwaitingReply(file)) => file,
+            pending => {
+                self.pending = pending;
+                return Err(io::Error::other("Unexpected video load reply."));
+            }
+        };
+        if accepted {
+            if self.current.is_some() {
+                self.pending = Some(PendingVideo::Replacing(file));
+            } else {
+                self.current = Some(file);
+            }
+        }
+        Ok(())
+    }
+
+    fn end_current(&mut self) -> bool {
+        // END_FILE follows uninit_demuxer. A natural EOF can precede the
+        // reply to a replacement, so that reply still owns its pending fd.
+        self.current = match self.pending.take() {
+            Some(PendingVideo::Replacing(file)) => Some(file),
+            pending => {
+                self.pending = pending;
+                None
+            }
+        };
+        self.current.is_some()
+    }
+}
+
 #[repr(C)]
 struct EventProperty {
     name: *const c_char,
@@ -138,6 +191,8 @@ const RENDER_OPENGL_INIT: c_uint = 2;
 const RENDER_OPENGL_FBO: c_uint = 3;
 const RENDER_FLIP_Y: c_uint = 4;
 const RENDER_WAYLAND_DISPLAY: c_uint = 9;
+const RENDER_BLOCK_FOR_TARGET_TIME: c_uint = 12;
+const RENDER_SKIP: c_uint = 13;
 
 #[repr(C)]
 struct RenderHandle {
@@ -194,8 +249,9 @@ unsafe extern "C" {
         name: *const c_char,
         format: c_int,
     ) -> c_int;
+    fn mpv_unobserve_property(handle: *mut MpvHandle, id: u64) -> c_int;
+    fn mpv_request_event(handle: *mut MpvHandle, event: c_uint, enable: c_int) -> c_int;
     fn mpv_command_async(handle: *mut MpvHandle, id: u64, args: *const *const c_char) -> c_int;
-    fn mpv_command(handle: *mut MpvHandle, args: *const *const c_char) -> c_int;
     fn mpv_wait_event(handle: *mut MpvHandle, timeout: f64) -> *mut MpvEvent;
     fn mpv_error_string(error: c_int) -> *const c_char;
     fn mpv_set_wakeup_callback(
@@ -210,7 +266,6 @@ unsafe extern "C" {
         params: *mut RenderParam,
     ) -> c_int;
     fn mpv_render_context_free(context: *mut RenderHandle);
-    fn mpv_render_context_update(context: *mut RenderHandle) -> u64;
     fn mpv_render_context_render(context: *mut RenderHandle, params: *mut RenderParam) -> c_int;
     fn mpv_render_context_set_update_callback(
         context: *mut RenderHandle,
@@ -221,17 +276,68 @@ unsafe extern "C" {
 
 pub(super) struct Client {
     handle: NonNull<MpvHandle>,
-    wakeup: Box<OwnedFd>,
+    wakeup: Arc<Wakeup>,
+}
+
+pub(crate) struct Wakeup {
+    fd: OwnedFd,
+    pending: AtomicBool,
+}
+
+impl Wakeup {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            fd: eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?,
+            pending: AtomicBool::new(false),
+        })
+    }
+
+    fn signal(&self) {
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let counter = 1_u64.to_ne_bytes();
+        loop {
+            match rustix::io::write(&self.fd, &counter) {
+                Ok(_) | Err(Errno::AGAIN) => return,
+                Err(Errno::INTR) => {}
+                Err(_) => {
+                    self.pending.store(false, Ordering::Release);
+                    return;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn acknowledge(&self) -> io::Result<bool> {
+        let mut counter = [0; size_of::<u64>()];
+        loop {
+            match rustix::io::read(&self.fd, &mut counter) {
+                Ok(_) => {
+                    // The listener requests a new pass after clearing this flag.
+                    // Any callback coalesced before the clear is covered by that pass.
+                    self.pending.store(false, Ordering::Release);
+                    return Ok(true);
+                }
+                Err(Errno::AGAIN) => return Ok(false),
+                Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+impl AsFd for Wakeup {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
 }
 
 unsafe extern "C" fn notify(data: *mut c_void) {
-    // SAFETY: Client registers the stable heap address of an OwnedFd and keeps
-    // it alive until libmpv has synchronized callback removal.
-    let wakeup = unsafe { &*data.cast::<OwnedFd>() };
-    if let Err(payload) = catch_unwind(|| {
-        // The nonblocking counter coalesces notifications. A full counter is already readable.
-        let _ = rustix::io::write(wakeup, &1_u64.to_ne_bytes());
-    }) {
+    // SAFETY: Client keeps the Arc allocation live until libmpv synchronizes
+    // removal of both callbacks. Wakeup only uses atomics and a nonblocking fd.
+    let wakeup = unsafe { &*data.cast::<Wakeup>() };
+    if let Err(payload) = catch_unwind(|| wakeup.signal()) {
         // A panic payload can itself panic on drop.
         std::mem::forget(payload);
     }
@@ -240,9 +346,9 @@ unsafe extern "C" fn notify(data: *mut c_void) {
 pub(crate) struct WindowContext {
     target: Arc<RenderTarget>,
     client: ManuallyDrop<Client>,
-    media: ManuallyDrop<Option<File>>,
-    pending_media: ManuallyDrop<Option<File>>,
+    video: ManuallyDrop<VideoDescriptors>,
     properties_observed: bool,
+    position_observed: bool,
     subtitles: ManuallyDrop<ExternalSubtitles>,
 }
 
@@ -298,7 +404,8 @@ impl RenderTarget {
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
             gl.use_program(None);
-            mpv_render_context_update(renderer);
+            // With advanced control disabled, render pulls the pending frame
+            // itself. Calling update first would acquire another native lock.
             mpv_render_context_render(renderer, params.as_mut_ptr())
         };
         if result < 0 {
@@ -374,7 +481,7 @@ impl WindowContext {
             mpv_render_context_set_update_callback(
                 renderer.as_ptr(),
                 Some(notify),
-                ptr::from_ref(client.wakeup.as_ref()).cast_mut().cast(),
+                Arc::as_ptr(&client.wakeup).cast_mut().cast(),
             );
         }
         Ok(Self {
@@ -384,9 +491,9 @@ impl WindowContext {
                 owner: thread::current().id(),
             }),
             client: ManuallyDrop::new(client),
-            media: ManuallyDrop::new(None),
-            pending_media: ManuallyDrop::new(None),
+            video: ManuallyDrop::new(VideoDescriptors::default()),
             properties_observed: false,
+            position_observed: false,
             subtitles: ManuallyDrop::new(ExternalSubtitles::default()),
         })
     }
@@ -456,19 +563,11 @@ impl WindowContext {
                 ]
             }
         };
-        // SAFETY: Both the array and each used C string are valid until the
-        // synchronous part of this function copies them. The array is terminated.
-        let result = unsafe { mpv_command_async(self.client.handle.as_ptr(), 0, args.as_ptr()) };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not queue the playback command ({result})."
-            )));
-        }
-        Ok(())
+        self.client.queue_command(0, args)
     }
 
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
-        if self.pending_media.is_some() {
+        if self.video.pending.is_some() {
             return Err(io::Error::other(
                 "A video replacement is already in progress.",
             ));
@@ -476,33 +575,39 @@ impl WindowContext {
         if !self.properties_observed {
             for (id, name, format) in [
                 (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
-                (POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE),
                 (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
                 (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
                 (TRACKS_PROPERTY, c"track-list", MPV_FORMAT_NONE),
                 (SUBTITLE_SELECTION_PROPERTY, c"sid", MPV_FORMAT_NONE),
             ] {
-                // SAFETY: This initialized handle is exclusively owned, and each
-                // name is static. Fixed IDs identify the property events.
-                let result = unsafe {
-                    mpv_observe_property(self.client.handle.as_ptr(), id, name.as_ptr(), format)
-                };
-                if result < 0 {
-                    return Err(io::Error::other(format!(
-                        "Could not observe playback state ({result})."
-                    )));
-                }
+                self.client.observe(id, name, format)?;
             }
             self.properties_observed = true;
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
-        let replacing = self.media.is_some();
         self.client.load(&uri)?;
-        if replacing {
-            *self.pending_media = Some(media);
-        } else {
-            *self.media = Some(media);
+        self.video.pending = Some(PendingVideo::AwaitingReply(media));
+        Ok(())
+    }
+
+    pub(crate) fn observe_position(&mut self, enabled: bool) -> io::Result<()> {
+        if self.position_observed == enabled {
+            return Ok(());
         }
+        if enabled {
+            self.client
+                .observe(POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE)?;
+        } else {
+            // SAFETY: This client owns the live handle and registered this ID.
+            let result =
+                unsafe { mpv_unobserve_property(self.client.handle.as_ptr(), POSITION_PROPERTY) };
+            if result < 0 {
+                return Err(io::Error::other(format!(
+                    "Could not stop observing playback position ({result})."
+                )));
+            }
+        }
+        self.position_observed = enabled;
         Ok(())
     }
 
@@ -555,6 +660,9 @@ impl WindowContext {
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
+        if let Event::VideoLoadReply(result) = &event {
+            self.video.complete_load(result.is_ok())?;
+        }
         if let Event::SubtitleAdded(result) = &event
             && let Some(file) = self.subtitles.pending.take()
             && result.is_ok()
@@ -568,23 +676,57 @@ impl WindowContext {
         ) {
             self.subtitles.retained.clear();
             self.subtitles.playback_ended = true;
-            if let Some(media) = self.pending_media.take() {
-                let previous = self.media.take();
-                *self.media = Some(media);
-                drop(previous);
+            if self.video.end_current() {
                 return Ok(Event::FileReplaced);
             }
-            self.media.take();
         }
         Ok(event)
     }
 
-    pub(crate) fn wakeup(&self) -> &OwnedFd {
-        self.client.wakeup()
+    pub(crate) fn wakeup(&self) -> Arc<Wakeup> {
+        Arc::clone(&self.client.wakeup)
     }
 
     pub(crate) fn target(&self) -> Arc<RenderTarget> {
         self.target.clone()
+    }
+
+    pub(crate) fn replacing_video(&self) -> bool {
+        matches!(&self.video.pending, Some(PendingVideo::Replacing(_)))
+    }
+
+    pub(crate) fn release_idle_video(&self) -> io::Result<bool> {
+        if self.video.current.is_some() || self.video.pending.is_some() || !self.target.is_current()
+        {
+            return Ok(false);
+        }
+        let renderer = self.target.renderer.load(Ordering::Relaxed);
+        let mut skip: c_int = 1;
+        let mut wait: c_int = 0;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_SKIP,
+                data: ptr::from_mut(&mut skip).cast(),
+            },
+            RenderParam {
+                kind: RENDER_BLOCK_FOR_TARGET_TIME,
+                data: ptr::from_mut(&mut wait).cast(),
+            },
+            RenderParam {
+                kind: RENDER_END,
+                data: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: In this live WindowContext the renderer is still owned and
+        // current. On the pinned libmpv, the idle event follows VO teardown.
+        // Skip mode applies the pending reset without drawing or waiting.
+        let result = unsafe { mpv_render_context_render(renderer, params.as_mut_ptr()) };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not release the idle video surfaces ({result})."
+            )));
+        }
+        Ok(true)
     }
 }
 
@@ -605,17 +747,11 @@ impl Drop for WindowContext {
             mpv_render_context_set_update_callback(renderer, None, ptr::null_mut());
             mpv_render_context_free(renderer);
         }
-        if self.client.idle().is_ok_and(|idle| !idle)
-            && let Err(error) = self.client.stop()
-        {
-            eprintln!("{error}");
-        }
         // SAFETY: The renderer has been released and no native code uses the
-        // borrowed media descriptor after the client's synchronous teardown.
+        // borrowed descriptors after mpv_terminate_destroy stops and joins the core.
         unsafe {
             ManuallyDrop::drop(&mut self.client);
-            ManuallyDrop::drop(&mut self.media);
-            ManuallyDrop::drop(&mut self.pending_media);
+            ManuallyDrop::drop(&mut self.video);
             ManuallyDrop::drop(&mut self.subtitles);
         }
     }
@@ -629,7 +765,7 @@ impl Client {
             return Err(io::Error::other("Unsupported libmpv client API version."));
         }
 
-        let wakeup = Box::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
+        let wakeup = Arc::new(Wakeup::new()?);
         // SAFETY: No existing client is required, and libmpv owns the returned allocation.
         let handle = unsafe { mpv_create() };
         NonNull::new(handle)
@@ -660,68 +796,49 @@ impl Client {
                 "Could not initialize the libmpv client ({result})."
             )));
         }
-        // SAFETY: The callback data is a stable heap address and remains valid
+        // SAFETY: The client is live. Disabling delivery of the legacy tick
+        // event leaves property notifications and the render callback active.
+        let result = unsafe { mpv_request_event(self.handle.as_ptr(), MPV_EVENT_TICK, 0) };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not disable duplicate playback ticks ({result})."
+            )));
+        }
+        // SAFETY: The callback data is a stable Arc address and remains valid
         // until Drop unregisters the callback under libmpv's wakeup lock.
         unsafe {
             mpv_set_wakeup_callback(
                 self.handle.as_ptr(),
                 Some(notify),
-                ptr::from_ref(self.wakeup.as_ref()).cast_mut().cast(),
+                Arc::as_ptr(&self.wakeup).cast_mut().cast(),
             );
         }
         Ok(())
     }
 
-    pub(super) fn idle(&mut self) -> io::Result<bool> {
-        let mut flag: c_int = 0;
-        // SAFETY: MPV_FORMAT_FLAG writes one int. The output and fixed name
-        // remain valid for the duration of this synchronous call.
-        let result = unsafe {
-            mpv_get_property(
-                self.handle.as_ptr(),
-                c"idle-active".as_ptr(),
-                MPV_FORMAT_FLAG,
-                ptr::from_mut(&mut flag).cast(),
-            )
-        };
+    fn observe(&self, id: u64, name: &CStr, format: c_int) -> io::Result<()> {
+        // SAFETY: The client is initialized, and libmpv copies the property name.
+        let result =
+            unsafe { mpv_observe_property(self.handle.as_ptr(), id, name.as_ptr(), format) };
         if result < 0 {
             return Err(io::Error::other(format!(
-                "Could not read libmpv idle state ({result})."
+                "Could not observe {} ({result}).",
+                name.to_string_lossy()
             )));
         }
-        Ok(flag != 0)
-    }
-
-    pub(super) fn stop(&mut self) -> io::Result<()> {
-        self.command([c"stop".as_ptr(), ptr::null()], "Could not stop libmpv")
+        Ok(())
     }
 
     pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
-        self.command(
-            [
-                c"loadfile".as_ptr(),
-                uri.as_ptr(),
-                c"replace".as_ptr(),
-                c"-1".as_ptr(),
-                c"sid=no".as_ptr(),
-                ptr::null(),
-            ],
-            "Could not load the selected video",
-        )
-    }
-
-    fn command<const COUNT: usize>(
-        &mut self,
-        args: [*const c_char; COUNT],
-        failure: &'static str,
-    ) -> io::Result<()> {
-        // SAFETY: Both callers supply a null-terminated array of valid C strings.
-        // libmpv copies the arguments before returning from this synchronous call.
-        let result = unsafe { mpv_command(self.handle.as_ptr(), args.as_ptr()) };
-        if result < 0 {
-            return Err(io::Error::other(format!("{failure} ({result}).")));
-        }
-        Ok(())
+        let args = [
+            c"loadfile".as_ptr(),
+            uri.as_ptr(),
+            c"replace".as_ptr(),
+            c"-1".as_ptr(),
+            c"sid=no".as_ptr(),
+            ptr::null(),
+        ];
+        self.queue_command(LOAD_VIDEO_REPLY, args)
     }
 
     fn queue_command<const COUNT: usize>(
@@ -729,7 +846,7 @@ impl Client {
         id: u64,
         args: [*const c_char; COUNT],
     ) -> io::Result<()> {
-        // SAFETY: Both callers supply valid C strings in a null-terminated array.
+        // SAFETY: The callers supply valid C strings in a null-terminated array.
         // libmpv copies the arguments before returning.
         let result = unsafe { mpv_command_async(self.handle.as_ptr(), id, args.as_ptr()) };
         if result < 0 {
@@ -800,10 +917,6 @@ impl Client {
         })
     }
 
-    pub(super) fn wakeup(&self) -> &OwnedFd {
-        &self.wakeup
-    }
-
     pub(super) fn next_event(&mut self) -> io::Result<Event> {
         // SAFETY: This client is the sole event consumer. The result remains
         // live until the next event call, and no reference escapes this method.
@@ -812,15 +925,20 @@ impl Client {
         match event.event_id {
             MPV_EVENT_NONE => Ok(Event::Empty),
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
-            MPV_EVENT_COMMAND_REPLY if event.reply_userdata == ADD_SUBTITLE_REPLY => {
-                Ok(Event::SubtitleAdded(if event.error < 0 {
+            MPV_EVENT_QUEUE_OVERFLOW => {
+                Err(io::Error::other("The playback event queue overflowed."))
+            }
+            MPV_EVENT_COMMAND_REPLY => {
+                let result = if event.error < 0 {
                     Err(mpv_error_message(event.error))
                 } else {
                     Ok(())
-                }))
-            }
-            MPV_EVENT_COMMAND_REPLY if event.error < 0 => {
-                Ok(Event::CommandFailed(mpv_error_message(event.error)))
+                };
+                Ok(match event.reply_userdata {
+                    LOAD_VIDEO_REPLY => Event::VideoLoadReply(result),
+                    ADD_SUBTITLE_REPLY => Event::SubtitleAdded(result),
+                    _ => result.err().map_or(Event::Other, Event::CommandFailed),
+                })
             }
             MPV_EVENT_PROPERTY_CHANGE => {
                 // SAFETY: This event ID carries a property with the same lifetime as the event.
@@ -830,6 +948,7 @@ impl Client {
                 }))
             }
             MPV_EVENT_FILE_LOADED => Ok(Event::FileLoaded),
+            MPV_EVENT_IDLE => Ok(Event::Idle),
             MPV_EVENT_END_FILE => {
                 // SAFETY: The pinned API specifies EndFile as the data type
                 // for this event ID. The data shares the event's lifetime.
@@ -924,8 +1043,68 @@ impl Drop for Client {
 }
 
 #[cfg(test)]
-mod decoder_tests {
-    use super::{Decoder, decoder_from_mpv, subtitle_language};
+mod tests {
+    use super::{
+        Decoder, PendingVideo, VideoDescriptors, Wakeup, decoder_from_mpv, subtitle_language,
+    };
+    use std::{fs::File, io, os::fd::AsRawFd};
+
+    #[test]
+    fn native_wakeup_coalesces_signals_and_rearms_after_acknowledgement() -> std::io::Result<()> {
+        let wakeup = Wakeup::new()?;
+        assert!(!wakeup.acknowledge()?);
+        for _ in 0..3 {
+            wakeup.signal();
+            wakeup.signal();
+            assert!(wakeup.acknowledge()?);
+            assert!(!wakeup.acknowledge()?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn video_descriptor_survives_eof_before_or_after_replacement_reply() -> io::Result<()> {
+        for eof_before_reply in [false, true] {
+            let old = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+            let replacement = old.try_clone()?;
+            let replacement_fd = replacement.as_raw_fd();
+            let mut video = VideoDescriptors {
+                current: Some(old),
+                pending: Some(PendingVideo::AwaitingReply(replacement)),
+            };
+            if eof_before_reply {
+                assert!(!video.end_current());
+            }
+            video.complete_load(true)?;
+            if !eof_before_reply {
+                assert!(video.end_current());
+            }
+            assert!(video.pending.is_none());
+            assert_eq!(
+                video.current.as_ref().map(AsRawFd::as_raw_fd),
+                Some(replacement_fd)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_replacement_keeps_the_current_descriptor() -> io::Result<()> {
+        let current = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+        let replacement = current.try_clone()?;
+        let current_fd = current.as_raw_fd();
+        let mut video = VideoDescriptors {
+            current: Some(current),
+            pending: Some(PendingVideo::AwaitingReply(replacement)),
+        };
+        video.complete_load(false)?;
+        assert!(video.pending.is_none());
+        assert_eq!(
+            video.current.as_ref().map(AsRawFd::as_raw_fd),
+            Some(current_fd)
+        );
+        Ok(())
+    }
 
     #[test]
     fn distinguishes_direct_vaapi_from_software_and_other_hardware_modes() {

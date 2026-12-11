@@ -9,10 +9,10 @@ publish = false
 workspace = true
 
 [features]
-native-mpv = ["dep:raw-window-handle", "dep:rustix"]
+native-mpv = ["dep:eframe", "dep:raw-window-handle", "dep:rustix"]
 
 [dependencies]
-eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"] }
+eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"], optional = true }
 landlock = { version = "=0.4.8", default-features = false }
 protocol = { path = "../protocol" }
 raw-window-handle = { version = "=0.6.2", default-features = false, optional = true }

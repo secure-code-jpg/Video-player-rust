@@ -1,8 +1,8 @@
-//! Fixed libmpv playback settings and the inherited video descriptor.
+//! Fixed libmpv playback settings for the sandboxed worker.
 
 mod ffi;
 
-pub(crate) use ffi::{Action, Decoder, Event, GlResolver, SubtitleTrack, WindowContext};
+pub(crate) use ffi::{Action, Decoder, Event, GlResolver, SubtitleTrack, Wakeup, WindowContext};
 
 use std::{ffi::c_void, io, ptr::NonNull};
 
@@ -38,6 +38,8 @@ pub(crate) fn open_window_context(
         (c"vd", c"hevc,libdav1d,av1"),
         (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
         (c"vo", c"libmpv"),
+        // A bilinear chroma sample avoids libmpv's full-resolution chroma pass.
+        (c"cscale", c"bilinear"),
         (c"ao", c"pulse"),
         (c"volume-max", c"100"),
         (c"hwdec", c"vaapi"),
