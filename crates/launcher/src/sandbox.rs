@@ -418,11 +418,13 @@ async fn stop_player(
     {
         Ok(status) => status,
         Err(_) => {
-            portal.spawn_signal(pid, SIGKILL, true).await?;
+            let signal = portal.spawn_signal(pid, SIGKILL, true).await;
+            // A worker can exit after the deadline and before SpawnSignal.
+            // Check the exit notification even if the portal no longer knows its PID.
             runtime
                 .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
                 .await
-                .map_err(|_| Error::ShutdownTimedOut)?
+                .map_err(|_| signal.err().map_or(Error::ShutdownTimedOut, Error::from))?
         }
     }
 }
@@ -474,11 +476,32 @@ mod tests {
                 .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
             Ok(42)
         }
+
+        async fn spawn_signal(
+            &self,
+            pid: u32,
+            signal: u32,
+            to_process_group: bool,
+            #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+        ) -> zbus::fdo::Result<()> {
+            assert_eq!(pid, 42);
+            assert_eq!(signal, SIGKILL);
+            assert!(to_process_group);
+            Self::spawn_exited(&emitter, pid, 0).await?;
+            Err(zbus::fdo::Error::UnixProcessIdUnknown("No such pid".into()))
+        }
+
+        #[zbus(signal)]
+        async fn spawn_exited(
+            emitter: &zbus::object_server::SignalEmitter<'_>,
+            pid: u32,
+            exit_status: u32,
+        ) -> zbus::Result<()>;
     }
 
     #[test]
     #[ignore = "run inside a private dbus-run-session"]
-    fn spawn_uses_private_control_socket_for_startup() {
+    fn spawn_uses_private_socket_and_reaps_worker_after_signal_race() {
         zbus::block_on(async {
             let runtime = SharedRuntime::current().unwrap();
             let _portal = Builder::session()
@@ -509,6 +532,12 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(matches!(outcome, WorkerOutcome::Closing));
+            assert_eq!(
+                stop_player(&portal, &mut signals, pid, &runtime)
+                    .await
+                    .unwrap(),
+                0
+            );
         });
     }
 
