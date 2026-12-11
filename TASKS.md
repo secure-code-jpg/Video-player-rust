@@ -543,7 +543,7 @@ Any unsupported security-critical option must be investigated. Do not silently i
 
 - [ ] **T150.** Verify that unsupported formats and codecs cannot be decoded, rather than merely hiding them in the interface. Recheck codec rejection with a video-only VP9 MKV after restoring H.264. The earlier installed check rejected standalone ADTS.
 
-- [ ] **T151.** Test the complete allowed format matrix. Installed H.264 playback in MP4 and MKV remains to be verified after restoring the decoder.
+- [ ] **T151.** Test the complete allowed format matrix. The maintainer confirmed H.264 playback on Secureblue after restoring the decoder. Separate MP4 and MKV results and the H.264 decoder label are still pending.
 
 The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and applies fixed audio and video decoder lists. Files are probed by content. The earlier installed test verified HEVC, AV1, and the allowed audio codecs in MP4 and MKV, and rejected standalone ADTS renamed to `.mkv`. That build predates restored H.264 support. FFmpeg groups WebM with Matroska and related formats with MOV. [Earlier installed codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
 
@@ -928,8 +928,7 @@ are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 Current source checks cover package IDs, native archive pins, and consistency
 between the Cargo lockfile and the Flatpak vendored crate sources. The final
 package inventory, final security validation, memory and seek benchmarks,
-and zero-copy verification still require release evidence. The [threat model](THREAT_MODEL.md) also records the open worker-lifecycle
-requirement.
+and zero-copy verification still require release evidence.
 
 ## Post-test follow-up tasks
 
