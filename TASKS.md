@@ -888,7 +888,7 @@ bounded native event work per UI pass, suspended timeline observations while
 controls are hidden, and deferred subtitle metadata queries until menu use.
 Video loads now use asynchronous commands. Idle libmpv rendering resources
 are explicitly released, and bilinear chroma sampling avoids a separate
-full-resolution upscaling pass. The installed 8K and long-session measurements
+full-resolution upscaling pass. The installed 4K and long-session measurements
 are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## **Phase 17 — Security verification**

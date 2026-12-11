@@ -40,4 +40,4 @@ In the 11 December follow-up, the Secureblue maintainer reported that resize,
 fullscreen, and minimise/restore worked. The embedded and external subtitle
 checks also passed, including switching, disabling, and synchronization
 through seeking, pausing, speed changes, and fullscreen. The report did not
-specify a display scale or the resolution and frame rate of a separate 8K clip.
+specify a display scale or the resolution and frame rate of a separate high-resolution clip.

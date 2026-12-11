@@ -8,7 +8,7 @@ Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and
 | --- | --- | --- | --- | --- |
 | Startup | Time to first window | Pending | Pending | |
 | Local playback | CPU, RSS, GPU use, dropped frames | Pending | Pending | |
-| 8K UHD playback at 30 and 60 fps | A/V sync, dropped frames, decoder, CPU, RSS, GPU use | Pending | Pending | HEVC Main 10 and AV1 Main, native Wayland |
+| 4K UHD playback at 30 and 60 fps | A/V sync, dropped frames, decoder, CPU, RSS, GPU use | Pending | Pending | HEVC Main 10 and AV1 Main, native Wayland |
 | Open and close 100 videos | Descriptor, process and memory growth | Pending | Pending | |
 | Eight-hour playback | Resource growth and playback stability | Pending | Pending | |
 
@@ -25,6 +25,10 @@ two complete samples. [Intel host log summary](docs/phase-11-intel-hardware-vali
 
 A matched baseline, measured resource retention across repeated replacements,
 and dropped-frame measurements remain pending.
+
+The Secureblue test clip identified by `ffprobe` is AV1 Main at 3840×2160
+and 30 fps. This identifies the input for the 4K run. Decoder selection,
+frame drops, and resource samples for this clip are pending.
 
 ## Demux buffer budget
 
@@ -45,8 +49,8 @@ worker with `ps -C player -o pid,rss,nlwp,%cpu,comm`; RSS is shown in KiB.
 Use the same runtime, desktop, driver and clip at baseline commit `0a47657`
 and the audit build. Record the input codec, bit depth, frame rate, bitrate,
 and dimensions. Keep output dimensions and display refresh fixed across the
-comparison. Separate 7680×4320 input downscaled to a smaller window from
-native 8K output. Record the selected decoder and Intel Video and Render/3D
+comparison. Separate 3840×2160 input downscaled to a smaller window from
+native 4K output. Record the selected decoder and Intel Video and Render/3D
 metrics alongside the process samples.
 
 The Python 3.10+ host sampler streams CPU, RSS, thread and descriptor counts for one
@@ -66,11 +70,11 @@ separately. After the last clip, compare RSS, device memory and open descriptors
 with their idle baselines. Record frame drops and GPU activity alongside the
 process samples.
 
-An unpadded 8K UHD P010 frame occupies about 95 MiB before surface alignment
+An unpadded 4K UHD P010 frame occupies about 24 MiB before surface alignment
 or driver metadata. Hardware decoder reference surfaces and OpenGL resources
 are separate from the demux buffer limits. This is why the current implementation
 keeps libmpv's automatic hardware surface sizing and compositor frame pacing.
-8K throughput depends on the codec profile, driver, GPU and output mode.
+4K throughput depends on the codec profile, driver, GPU and output mode.
 
 The audit build uses bilinear chroma sampling. In libmpv 0.42's OpenGL
 renderer, this avoids the separate full-resolution chroma upscaling pass for
