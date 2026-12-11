@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
     <id>io.github.secure_code_jpg.VideoPlayer</id>
-    <name>Video Player</name>
+    <name>plain video</name>
     <summary>Play local videos</summary>
     <metadata_license>CC0-1.0</metadata_license>
     <project_license>AGPL-3.0-or-later</project_license>
@@ -9,7 +9,7 @@
         <name>secure-code-jpg</name>
     </developer>
     <description>
-        <p>Video Player plays local H.264, HEVC, and AV1 video in MP4 and Matroska containers on Linux and Wayland. It provides playback controls, a timeline, fullscreen mode, and embedded and external text subtitles.</p>
+        <p>plain video plays local H.264, HEVC, and AV1 video in MP4 and Matroska containers on Linux and Wayland. It provides playback controls, a timeline, fullscreen mode, and embedded and external text subtitles.</p>
     </description>
     <launchable type="desktop-id">io.github.secure_code_jpg.VideoPlayer.desktop</launchable>
     <url type="homepage">https://github.com/secure-code-jpg/Video-player-rust</url>
