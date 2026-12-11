@@ -38,7 +38,7 @@ impl fmt::Display for SelectionError {
 impl Error for SelectionError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DecodeError {
+pub(crate) enum DecodeError {
     InvalidLength,
     UnsupportedVersion(u8),
     UnknownOpcode(u8),
@@ -112,7 +112,7 @@ impl Message {
     }
 
     /// Reject unknown versions, opcodes, enum values, and trailing data.
-    pub fn decode(packet: &[u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(packet: &[u8]) -> Result<Self, DecodeError> {
         let [version, opcode, payload @ ..] = packet else {
             return Err(DecodeError::InvalidLength);
         };

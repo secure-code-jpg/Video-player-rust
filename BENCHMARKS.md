@@ -8,7 +8,7 @@ Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and
 | --- | --- | --- | --- | --- |
 | Startup | Time to first window | Pending | Pending | |
 | Local playback | CPU, RSS, GPU use, dropped frames | Pending | Pending | |
-| 4K UHD playback at 30 and 60 fps | A/V sync, dropped frames, decoder, CPU, RSS, GPU use | Pending | Pending | HEVC Main 10 and AV1 Main, native Wayland |
+| High-resolution playback | A/V sync, dropped frames, decoder, CPU, RSS, GPU use | Pending | Pending | HEVC Main 10 and AV1 Main, native Wayland |
 | Open and close 100 videos | Descriptor, process and memory growth | Pending | Pending | |
 | Eight-hour playback | Resource growth and playback stability | Pending | Pending | |
 
@@ -51,8 +51,7 @@ worker with `ps -C player -o pid,rss,nlwp,%cpu,comm`; RSS is shown in KiB.
 Use the same runtime, desktop, driver and clip at baseline commit `0a47657`
 and the audit build. Record the input codec, bit depth, frame rate, bitrate,
 and dimensions. Keep output dimensions and display refresh fixed across the
-comparison. Separate 3840×2160 input downscaled to a smaller window from
-native 4K output. Record the selected decoder and Intel Video and Render/3D
+comparison. Record whether the video is scaled to the display or window. Record the selected decoder and Intel Video and Render/3D
 metrics alongside the process samples.
 
 The Python 3.10+ host sampler streams CPU, RSS, thread and descriptor counts for one

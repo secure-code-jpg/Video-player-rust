@@ -195,12 +195,7 @@ finish-args:
 
 - [x] **T063.** Test the application under a native Wayland session.
 
-Flatpak supplies a sandbox by default, but some application-private directories remain accessible. The worker's more restrictive sandbox must be tested separately.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
+Flatpak supplies a sandbox by default, but some application-private directories remain accessible. The worker's more restrictive sandbox must be tested separately.
 
 
 ## **Phase 5 — Process isolation and supervision**
@@ -298,7 +293,7 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 
 Do not permit the player to send arbitrary paths, commands, URLs, D-Bus methods, executable names or MPV property names to the launcher.
 
-Use a maximum application IPC message size of 256 bytes initially. Media content must never pass through the control-message channel.
+Control packets are limited to 1024 bytes including the protocol header. Media content must never pass through the control-message channel.
 
 ## **Phase 7 — Secure file selection and URL handling**
 
@@ -370,12 +365,7 @@ The installed Flatpak checks passed on GitHub Actions. The Cloud workspace's Bub
 
 The `url` crate is for URI parsing only. It does not need networking capabilities.
 
-The FileChooser portal returns file URIs through its response mechanism, which makes this design suitable without `ashpd`.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://flatpak.github.io\&sz=32)
-
-XDG Desktop Portal+2
-
+The FileChooser portal returns file URIs through its response mechanism, which makes this design suitable without `ashpd`.
 
 
 ## **Phase 8 — Native MPV and FFmpeg build**
@@ -437,12 +427,7 @@ The installed Flatpak build passed the native library checks. The C probe compil
 | X11                       | Disable                |
 | GLX                       | Disable                |
 
-MPV exposes build-time switches for many of these components. The AI must inspect the selected release's actual Meson options instead of assuming every proposed exclusion is supported.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
+MPV exposes build-time switches for many of these components. The AI must inspect the selected release's actual Meson options instead of assuming every proposed exclusion is supported.
 
 
 ## **Phase 9 — Minimal libmpv Rust integration**
@@ -477,12 +462,7 @@ GitHub+1
 
 - [x] **T143.** Test repeated initialisation, playback failure and destruction.
 
-MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfers responsibility for closing the descriptor, which must be handled carefully to avoid double-close or descriptor reuse vulnerabilities.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://mpv.io\&sz=32)
-
-mpv+1
-
+MPV documents both `fd://` and `fdclose://` input mechanisms. The latter transfers responsibility for closing the descriptor, which must be handled carefully to avoid double-close or descriptor reuse vulnerabilities.
 
 
 The installed libmpv 0.42.0 headers report client API 2.6. A C compile check matched the five startup and teardown declarations. The Rust client treats the native handle as opaque, owns it exclusively and terminates it on drop. The Flatpak enables `player/native-mpv` and initializes the client after worker confinement, before Ready. The installed worker fixture initialized, destroyed and recreated the client under confinement, then passed the descriptor delivery, write isolation and mounted document-portal checks. Playback failure testing remains under T143. [Installed Flatpak verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48577690078)
@@ -491,7 +471,7 @@ In the pinned build, MPV compiles out `load-scripts` when Lua, JavaScript and C 
 
 The worker blocks on the private control socket and a nonblocking Linux event counter. The libmpv callback only signals the counter. Rust catches callback panics and unregisters the callback before releasing its state. The idle-state property and stop command use fixed typed wrappers. The installed fixture verified startup, launcher disconnect and explicit control shutdown. [Event-loop verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48581888201)
 
-The launcher supplies the optional media descriptor at worker startup. The worker opens one read-only file from that slot and builds an `fd://` URI from the owned descriptor. The libmpv client holds access to the descriptor until teardown, then Rust closes the file. The worker forces the FFmpeg demuxer with an initial MOV/Matroska format whitelist. Playback currently uses null audio and video outputs pending the rendering and audio phases. The installed fixture decoded a HEVC clip to completion, rejected malformed media with a numeric error, and verified shutdown and repeated client initialization. [Descriptor playback verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48624241966)
+After startup, the launcher forwards selected read-only media descriptors over the control socket. The worker builds an `fd://` URI and retains the descriptor until libmpv finishes with it. An early installed fixture used null audio and video outputs. The installed fixture decoded a HEVC clip to completion, rejected malformed media with a numeric error, and verified shutdown and repeated client initialization. [Descriptor playback verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48624241966)
 
 ### **MPV security configuration**
 
@@ -572,8 +552,7 @@ The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and 
 | DTS          | No |
 | Other codecs | No       |
 
-FFmpeg provides configuration switches for selectively enabling and disabling components. A reduced build must nevertheless preserve all internal dependencies required by playback and audio pitch correction.&#x20;
-
+FFmpeg provides configuration switches for selectively enabling and disabling components. A reduced build must nevertheless preserve all internal dependencies required by playback and audio pitch correction.
 
 
 MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime formats, while MKV shares infrastructure with WebM. Do not claim strict container isolation until actual format rejection tests demonstrate it.
@@ -594,13 +573,9 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [x] **T158.** Implement software decoding fallback with a small user-visible status when hardware decoding is unavailable.
 
-- [ ] **T159.** Benchmark H.264, HEVC, VP9 and AV1 on supported Intel hardware.
+- [ ] **T159.** Benchmark H.264, HEVC and AV1 on supported Intel hardware.
 
-Flatpak provides an Intel VA-API runtime extension, and MPV's OpenGL rendering interface supports hardware-decoding integration with EGL. Actual compatibility depends on the hardware, driver and rendering context.&#x20;
-
-
-Flatpak documentation+1
-
+Flatpak provides an Intel VA-API runtime extension, and MPV's OpenGL rendering interface supports hardware-decoding integration with EGL. Actual compatibility depends on the hardware, driver and rendering context.
 
 
 The worker requests direct VA-API with a current Wayland EGL context and lets libmpv fall back to software. Rendering uses Glow's default framebuffer. Native frame notifications wake the UI through the same bounded event counter used for client events. The installed Flatpak verified Wayland startup with `DISPLAY` unset, descriptor-backed HEVC playback, and shutdown. Intel driver availability and app-sandbox DRM permission checks have since been recorded (T152–T153). The Secureblue host follow-up confirmed active VA-API decoding (T156). GPU-surface interoperability and zero-copy verification remain open (T157). [Installed Wayland and playback checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48632829830)
@@ -618,7 +593,7 @@ Do not initially force experimental GPU features or disable standards-compliant 
 
 Prefer this rendering path:
 
-\#chatgpt-mermaid-\_r_23j\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_23j\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23j\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_23j\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_23j\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_23j\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_23j\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_23j\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_23j\_ p{margin:0;}#chatgpt-mermaid-\_r_23j\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_23j\_ .label text,#chatgpt-mermaid-\_r_23j\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .node rect,#chatgpt-mermaid-\_r_23j\_ .node circle,#chatgpt-mermaid-\_r_23j\_ .node ellipse,#chatgpt-mermaid-\_r_23j\_ .node polygon,#chatgpt-mermaid-\_r_23j\_ .node path{fill:rgb(19, 33, 54);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .rough-node .label text,#chatgpt-mermaid-\_r_23j\_ .node .label text,#chatgpt-mermaid-\_r_23j\_ .image-shape .label,#chatgpt-mermaid-\_r_23j\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_23j\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .rough-node .label,#chatgpt-mermaid-\_r_23j\_ .node .label,#chatgpt-mermaid-\_r_23j\_ .image-shape .label,#chatgpt-mermaid-\_r_23j\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_23j\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_23j\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel p{background-color:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .edgeLabel rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .labelBkg{background-color:rgba(14, 14, 14, 0.5);}#chatgpt-mermaid-\_r_23j\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_23j\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_23j\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_23j\_ .icon-shape,#chatgpt-mermaid-\_r_23j\_ .image-shape{background-color:rgb(14, 14, 14);text-align:center;}#chatgpt-mermaid-\_r_23j\_ .icon-shape p,#chatgpt-mermaid-\_r_23j\_ .image-shape p{background-color:rgb(14, 14, 14);padding:2px;}#chatgpt-mermaid-\_r_23j\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_23j\_ .image-shape .label rect{opacity:0.5;background-color:rgb(14, 14, 14);fill:rgb(14, 14, 14);}#chatgpt-mermaid-\_r_23j\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_23j\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_23j\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_23j\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_23j\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23j\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_23j\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_23j\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_23j\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .node rect,#chatgpt-mermaid-\_r_23j\_ .node circle,#chatgpt-mermaid-\_r_23j\_ .node ellipse,#chatgpt-mermaid-\_r_23j\_ .node polygon,#chatgpt-mermaid-\_r_23j\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_23j\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_23j\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_23j\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_23j\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_23j\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Compressed videoFFmpeg / libmpvIntel VA-APIGPU video surfacesOpenGL renderingegui controlsWayland compositor
+Compressed video → FFmpeg / libmpv → Intel VA-API surfaces → OpenGL and egui → Wayland compositor
 
 Avoid this path:
 
@@ -676,12 +651,7 @@ resize, fullscreen, and minimisation passed on Secureblue. HiDPI and the full sh
 - No decorative animated effects.
 - No unnecessary continuous repaint loop.
 
-MPV's rendering API imposes threading and graphics-context requirements. Follow them strictly rather than calling its render functions from arbitrary threads.&#x20;
-
-[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
-
-GitHub+1
-
+MPV's rendering API imposes threading and graphics-context requirements. Follow them strictly rather than calling its render functions from arbitrary threads.
 
 
 # **6. User interface specification**
@@ -889,7 +859,7 @@ controls are hidden, and deferred subtitle metadata queries until menu use.
 Frame-only wakeups also skip polling the libmpv client event queue.
 Video loads now use asynchronous commands. Idle libmpv rendering resources
 are explicitly released, and bilinear chroma sampling avoids a separate
-full-resolution upscaling pass. The installed 4K and long-session measurements
+full-resolution upscaling pass. The installed playback and long-session measurements
 are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## **Phase 17 — Security verification**

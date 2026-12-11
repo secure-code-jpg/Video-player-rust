@@ -4,7 +4,7 @@
 mod message;
 mod transport;
 
-pub use message::{DecodeError, Message, SelectionError};
+pub use message::{Message, SelectionError};
 pub use transport::{Incoming, Sender, receive_control, send_control};
 
 use std::{
