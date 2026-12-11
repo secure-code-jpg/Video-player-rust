@@ -2,7 +2,7 @@
 
 mod ffi;
 
-pub(crate) use ffi::{Action, Event, GlResolver, WindowContext};
+pub(crate) use ffi::{Action, Decoder, Event, GlResolver, WindowContext};
 
 use std::{ffi::c_void, io, ptr::NonNull};
 
@@ -36,4 +36,3 @@ pub(crate) fn open_window_context(
     client.initialize()?;
     WindowContext::new(client, display, resolve)
 }
-

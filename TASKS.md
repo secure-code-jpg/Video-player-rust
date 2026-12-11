@@ -762,7 +762,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [x] **T184.** Implement elapsed and total playback time.
 
-- [ ] **T185.** Automatically hide unnecessary overlays during playback after an initial three-second inactivity timeout. Wake only for relevant input, frame updates or a scheduled timeout.
+- [x] **T185.** Automatically hide unnecessary overlays during playback after an initial three-second inactivity timeout. Wake only for relevant input, frame updates or a scheduled timeout.
 
 - [ ] **T186.** Ensure controls remain usable at small window sizes and with different display scaling factors.
 

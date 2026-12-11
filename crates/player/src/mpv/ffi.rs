@@ -66,13 +66,28 @@ pub(crate) enum Event {
     FileLoaded,
     FileEnded,
     FileReplaced,
-    SoftwareDecoding(bool),
+    Decoder(Option<Decoder>),
     Position(Option<f64>),
     Duration(Option<f64>),
     Paused(bool),
     CommandFailed(String),
     PlaybackError(String),
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decoder {
+    Software,
+    Vaapi,
+    OtherHardware,
+}
+
+fn decoder_from_mpv(value: &CStr) -> Decoder {
+    match value.to_bytes() {
+        b"no" => Decoder::Software,
+        b"vaapi" => Decoder::Vaapi,
+        _ => Decoder::OtherHardware,
+    }
 }
 
 #[repr(C)]
@@ -424,7 +439,9 @@ impl WindowContext {
 
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
         if self.pending_media.is_some() {
-            return Err(io::Error::other("A video replacement is already in progress."));
+            return Err(io::Error::other(
+                "A video replacement is already in progress.",
+            ));
         }
         if !self.properties_observed {
             for (id, name, format) in [
@@ -677,10 +694,9 @@ fn property_event(id: u64, property: &EventProperty) -> Event {
                     .as_ref()
                     .and_then(|pointer| (!pointer.is_null()).then(|| CStr::from_ptr(*pointer)))
             };
-            value.map_or(Event::Other, |value| {
-                Event::SoftwareDecoding(value == c"no")
-            })
+            Event::Decoder(value.map(decoder_from_mpv))
         }
+        (DECODER_PROPERTY, _) => Event::Decoder(None),
         (POSITION_PROPERTY | DURATION_PROPERTY, format) => {
             let seconds = if format == MPV_FORMAT_DOUBLE {
                 // SAFETY: The checked format supplies one double for this event.
@@ -712,5 +728,17 @@ impl Drop for Client {
             mpv_set_wakeup_callback(self.handle.as_ptr(), None, ptr::null_mut());
             mpv_terminate_destroy(self.handle.as_ptr());
         }
+    }
+}
+
+#[cfg(test)]
+mod decoder_tests {
+    use super::{Decoder, decoder_from_mpv};
+
+    #[test]
+    fn distinguishes_direct_vaapi_from_software_and_other_hardware_modes() {
+        assert_eq!(decoder_from_mpv(c"no"), Decoder::Software);
+        assert_eq!(decoder_from_mpv(c"vaapi"), Decoder::Vaapi);
+        assert_eq!(decoder_from_mpv(c"vaapi-copy"), Decoder::OtherHardware);
     }
 }

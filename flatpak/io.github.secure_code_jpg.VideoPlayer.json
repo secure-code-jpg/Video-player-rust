@@ -169,6 +169,7 @@
                 "-Ddrm=enabled",
                 "-Dvaapi=enabled",
                 "-Dvaapi-drm=enabled",
+                "-Dvaapi-wayland=enabled",
                 "-Dpulse=enabled"
             ],
             "sources": [

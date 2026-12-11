@@ -95,7 +95,17 @@ The maintainer supplied a partial `intel_gpu_top` JSON log with two complete sam
 
 Both complete samples report zero Video utilization for the player and device. The pasted log is incomplete and does not establish the playback state during these specific intervals. The preceding recording was confirmed to show active playback. Together these observations support investigating software fallback. They do not identify the active libmpv decoder or establish zero-copy interoperability.
 
-The current source requests `hwdec=vaapi` and observes `hwdec-current`, displaying a Software decoding indicator when the reported value is `no`. Next step: check that indicator and capture decoder selection and initialization diagnostics without weakening confinement.
+The current source requests `hwdec=vaapi` and displays the observed decoder
+during playback. The Flatpak explicitly enables libmpv's Wayland VA-API backend.
+This lets libmpv create a VA display from the native Wayland display supplied
+by the renderer. The DRM backend expects a separate native DRM resource.
+
+After rebuilding, play the previously verified HEVC Main 10 clip and move the
+pointer to reveal the decoder label. Record whether it says **VA-API decoding**
+or **Software decoding**. If it reports VA-API, check the Intel Video engine
+during active playback. The display label identifies libmpv's selected decoder.
+The Video engine measurements and zero-copy verification remain separate
+checks.
 
 ## Reproduction commands
 

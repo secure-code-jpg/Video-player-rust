@@ -31,4 +31,4 @@ the window is still open.
 On the build from commit `e30235c`, the original 1080p HEVC Main 10 clip
 played successfully. Natural end-of-file left the window open for another clip.
 An invalid MP4 displayed an error, and opening a supported clip recovered in
-the same window. The automatic overlay timeout still needs a host check.
+the same window. The automatic overlay timeout also passed on commit `400de94`.

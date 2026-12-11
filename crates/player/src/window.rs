@@ -27,7 +27,7 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{self, Action, Event, WindowContext};
+use crate::mpv::{self, Action, Decoder, Event, WindowContext};
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -76,7 +76,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     responses,
                     selecting: false,
                     status: None,
-                    software_decoding: false,
+                    decoder: None,
                     speed: 100,
                     position: None,
                     duration: None,
@@ -203,7 +203,7 @@ struct PlayerWindow<'a> {
     responses: Receiver<PlayerResponse>,
     selecting: bool,
     status: Option<String>,
-    software_decoding: bool,
+    decoder: Option<Decoder>,
     speed: u16,
     position: Option<f64>,
     duration: Option<f64>,
@@ -327,7 +327,7 @@ impl PlayerWindow<'_> {
         self.playback = playback;
         self.controls_hidden = false;
         self.controls_deadline = None;
-        self.software_decoding = false;
+        self.decoder = None;
         self.position = None;
         self.duration = None;
         self.scrub = None;
@@ -373,7 +373,7 @@ impl eframe::App for PlayerWindow<'_> {
                 Ok(Event::FileLoaded) => {
                     self.playback = PlaybackState::Playing.with_pause(self.paused);
                 }
-                Ok(Event::SoftwareDecoding(active)) => self.software_decoding = active,
+                Ok(Event::Decoder(decoder)) => self.decoder = decoder,
                 Ok(Event::Position(position)) => self.position = position,
                 Ok(Event::Duration(duration)) => self.duration = duration,
                 Ok(Event::Paused(paused)) => {
@@ -523,8 +523,12 @@ impl eframe::App for PlayerWindow<'_> {
                             Self::fullscreen(ui.ctx(), true);
                         }
                         ui.label(format!("{}%", self.speed));
-                        if self.software_decoding {
-                            ui.label("Software decoding");
+                        if let Some(decoder) = self.decoder {
+                            ui.label(match decoder {
+                                Decoder::Software => "Software decoding",
+                                Decoder::Vaapi => "VA-API decoding",
+                                Decoder::OtherHardware => "Hardware decoding",
+                            });
                         }
                     });
                     self.timeline(ui);
