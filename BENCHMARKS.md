@@ -43,7 +43,20 @@ The worker now runs the idle renderer reset in its OpenGL paint callback
 with the same context and state setup as regular rendering. On glibc, it
 then asks the allocator to return free pages to the OS once. Compare
 anonymous PSS one minute after EOF using the same clip and window size.
-Results for the rebuilt Flatpak are pending.
+
+The maintainer reported these follow-up snapshots from one worker on
+Secureblue after the cleanup change in `6c4ec37`.
+
+| Stage | Total PSS | Anonymous PSS |
+| --- | ---: | ---: |
+| Fresh empty window | 64.5 MiB | 21.3 MiB |
+| During playback | 161.4 MiB | 113.9 MiB |
+| After EOF | 123.2 MiB | 73.3 MiB |
+
+Anonymous PSS fell 40.6 MiB from the playback reading and was 58.6 MiB below
+the earlier post-EOF reading. The post-EOF worker still held 52.0 MiB more
+anonymous PSS than at startup. Retention over repeated replacements remains
+unmeasured on this build.
 
 ## Demux buffer budget
 
