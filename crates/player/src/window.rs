@@ -56,7 +56,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
         };
         let playback_error_ref = &playback_error;
         let result = eframe::run_native(
-            "Video Player",
+            "plain video",
             options,
             Box::new(|creation| {
                 let RawDisplayHandle::Wayland(display) = creation.display_handle()?.as_raw() else {
