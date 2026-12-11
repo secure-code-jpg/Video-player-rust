@@ -6,6 +6,21 @@ The trusted launcher uses the desktop FileChooser portal to obtain access to use
 
 The project is in initial development. See [TASKS.md](TASKS.md) for the implementation roadmap.
 
+## Download a GitHub Actions build
+
+The **Build Flatpak** workflow builds x86-64 bundles when the source or
+packaging changes on `main`. Open a successful run and download
+**video-player-flatpak-x86_64** under **Artifacts**. To start a build from
+GitHub, select **Run workflow** on the workflow page.
+[Build Flatpak runs](https://github.com/secure-code-jpg/Video-player-rust/actions/workflows/build-flatpak.yml)
+
+Extract the archive and run these commands from the extracted directory.
+
+```sh
+flatpak install --user --reinstall ./video-player.flatpak
+flatpak run io.github.secure_code_jpg.VideoPlayer
+```
+
 ## Build and run the test Flatpak
 
 Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Add Flathub to your user installation once.
