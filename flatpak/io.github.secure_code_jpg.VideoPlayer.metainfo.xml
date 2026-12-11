@@ -9,7 +9,7 @@
         <name>secure-code-jpg</name>
     </developer>
     <description>
-        <p>Video Player is an offline video player for Linux and Wayland. This early development build contains the launcher and player scaffolds. Video playback is planned for a later build.</p>
+        <p>Video Player plays local HEVC and AV1 video in MP4 and Matroska containers on Linux and Wayland. It provides playback controls, a timeline, fullscreen mode, and embedded and external text subtitles.</p>
     </description>
     <launchable type="desktop-id">io.github.secure_code_jpg.VideoPlayer.desktop</launchable>
     <url type="homepage">https://github.com/secure-code-jpg/Video-player-rust</url>

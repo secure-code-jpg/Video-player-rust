@@ -923,3 +923,10 @@ Do not attempt to sanitise subtitle formats with custom parsers. Treat all subti
 - [ ] **T219.** Install the release on a clean supported Linux environment and test real Intel hardware.
 
 - [ ] **T220.** Release only after all mandatory functionality, security and performance gates have passed.
+
+Current source checks cover package IDs, native archive pins, and consistency
+between the Cargo lockfile and the Flatpak vendored crate sources. The final
+package inventory, installed subtitle checks, security validation, memory and
+seek benchmarks, and Intel graphics measurements still require a release
+build. The [threat model](THREAT_MODEL.md) also records the open worker-lifecycle
+requirement.
