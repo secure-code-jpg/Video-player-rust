@@ -47,7 +47,8 @@ fi
 
 flatpak-builder --user --install-deps-from=flathub --force-clean --jobs="$jobs" \
     "$work/app" "flatpak/$app.json"
-flatpak build-export "${export_options[@]}" "$work/repo" "$work/app"
+flatpak build-export "${export_options[@]}" '--exclude=/lib/debug/*' \
+    '--include=/lib/debug/app' "$work/repo" "$work/app"
 
 bundle_dir=$(mktemp -d "$work/bundle.XXXXXX")
 trap 'rm -rf -- "$bundle_dir"' EXIT

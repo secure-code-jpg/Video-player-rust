@@ -1,6 +1,6 @@
 # Performance measurements
 
-End-to-end playback measurements are pending.
+Controlled before-and-after playback measurements remain open.
 
 Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and codec, playback settings, and run length for each result. Use standalone mpv with comparable settings as the baseline.
 
@@ -58,6 +58,36 @@ the earlier post-EOF reading. The post-EOF worker still held 52.0 MiB more
 anonymous PSS than at startup. Retention over repeated replacements remains
 unmeasured on this build.
 
+## Secureblue playback and bundle audit
+
+In the supplied 1080p trace, steady playback used roughly 7–9% of one
+logical CPU core. Pause intervals settled at 0.00%. One Intel GPU snapshot
+showed 6.34% aggregate Render/3D use and 2.39% aggregate Video use. These
+samples show headroom on this workload. They do not identify a bottleneck
+or establish frame-drop rates.
+
+Inspection of the supplied 0.4 beta bundle found 18.6 MiB of debug payload
+and 0.24 MiB of FFmpeg example sources in the app files. The build script
+now excludes the debug payload at export, and the manifest removes the
+examples during cleanup. The debug files remain available in the local
+build directory. Re-exporting the same supplied binaries in a scratch
+repository reduced the compressed test bundle from 14.84 MB to 7.25 MB.
+The exported player binary matched byte-for-byte. The savings apply to
+package size and export work.
+
+ELF inspection found Wayland, EGL, DRM and VA-API dependencies in the
+bundled libmpv. The player, libmpv and bundled FFmpeg libraries had no
+direct X11, GLX or libva-x11 link. The user's process map places those
+libraries under the Freedesktop runtime and graphics extension. The
+resolved Linux Rust feature tree uses Wayland and Glow with X11 disabled.
+
+The manifest disables libmpv's standalone Wayland EGL video output. The
+player supplies its own EGL context to the libmpv render API. Wayland
+VA-API and DRM remain enabled because libmpv's OpenGL DMA-BUF interop
+depends on EGL and its DRM dependency. The updated native configuration
+still needs a playback check on Intel.
+[libmpv build feature definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build)
+
 ## Demux buffer budget
 
 The pinned libmpv defaults to 150 MiB for the forward demux queue and 50 MiB
@@ -81,13 +111,15 @@ comparison. Record whether the video is scaled to the display or window. Record 
 metrics alongside the process samples.
 
 The Python 3.10+ host sampler streams CPU, RSS, thread and descriptor counts for one
-worker PID. CPU is expressed as a percentage of one logical core. Optional
-PSS apportions shared pages and requires access to `smaps_rollup`. For a
-frame-pacing run, leave PSS off to avoid page-walk overhead.
+worker PID. CPU is expressed as a percentage of one logical core. With
+`--pss`, the sampler includes total, anonymous, file-backed and shared PSS
+along with private dirty memory. These fields require access to
+`smaps_rollup`. For a frame-pacing run, leave PSS off to avoid page-walk
+overhead.
 
 ```sh
 ps -C player -o pid,comm
-python3 tools/sample-playback.py PLAYER_PID --interval 5 --samples 12 > playback.csv
+python3 tools/sample-playback.py PLAYER_PID --interval 5 --samples 12 --pss > playback.csv
 python3 tools/sample-playback.py PLAYER_PID --interval 10 --samples 2880 > eight-hour.csv
 ```
 

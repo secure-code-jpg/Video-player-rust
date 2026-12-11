@@ -6,8 +6,12 @@ import csv
 import os
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
+
+
+MEMORY_FIELDS = ("Pss", "Pss_Anon", "Pss_File", "Pss_Shmem", "Private_Dirty")
 
 
 class ProcessSample(NamedTuple):
@@ -31,15 +35,21 @@ def process_sample(process: Path) -> ProcessSample:
     )
 
 
-def proportional_memory(process: Path) -> int | None:
+def parse_memory(lines: Iterable[str]) -> tuple[int | None, ...]:
+    values: dict[str, int] = {}
+    for line in lines:
+        key, _, value = line.partition(":")
+        if key in MEMORY_FIELDS:
+            values[key] = int(value.split()[0])
+    return tuple(values.get(key) for key in MEMORY_FIELDS)
+
+
+def proportional_memory(process: Path) -> tuple[int | None, ...]:
     try:
         with (process / "smaps_rollup").open() as rollup:
-            for line in rollup:
-                if line.startswith("Pss:"):
-                    return int(line.split()[1])
+            return parse_memory(rollup)
     except (PermissionError, FileNotFoundError, ProcessLookupError):
-        pass
-    return None
+        return (None,) * len(MEMORY_FIELDS)
 
 
 def descriptor_count(process: Path) -> int | None:
@@ -58,7 +68,10 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
     started = previous_at = time.monotonic()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
-        ["elapsed_s", "cpu_pct_one_core", "rss_kib", "pss_kib", "threads", "fds"]
+        [
+            "elapsed_s", "cpu_pct_one_core", "rss_kib", "pss_kib", "threads", "fds",
+            "pss_anon_kib", "pss_file_kib", "pss_shmem_kib", "private_dirty_kib",
+        ]
     )
     sys.stdout.flush()
 
@@ -72,7 +85,7 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
         cpu_seconds = (current.cpu_ticks - previous.cpu_ticks) / ticks_per_second
         cpu_percent = 100.0 * cpu_seconds / (measured_at - previous_at)
         rss_kib = current.rss_pages * bytes_per_page // 1024
-        pss_kib = proportional_memory(process) if include_pss else None
+        memory = proportional_memory(process) if include_pss else (None,) * len(MEMORY_FIELDS)
         fds = descriptor_count(process)
         # A PID can disappear or be recycled during the optional /proc reads.
         if process_sample(process).start_ticks != current.start_ticks:
@@ -82,9 +95,10 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
                 f"{measured_at - started:.3f}",
                 f"{cpu_percent:.2f}",
                 rss_kib,
-                pss_kib,
+                memory[0],
                 current.threads,
                 fds,
+                *memory[1:],
             ]
         )
         sys.stdout.flush()
@@ -103,7 +117,7 @@ def main() -> int:
     parser.add_argument("pid", type=positive_integer, help="host PID of the worker")
     parser.add_argument("--interval", type=positive_integer, default=5, help="seconds")
     parser.add_argument("--samples", type=positive_integer, default=12)
-    parser.add_argument("--pss", action="store_true", help="read proportional memory")
+    parser.add_argument("--pss", action="store_true", help="read PSS breakdown and private dirty memory")
     args = parser.parse_args()
     try:
         sample(args.pid, args.interval, args.samples, args.pss)

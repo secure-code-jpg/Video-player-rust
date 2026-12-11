@@ -22,8 +22,9 @@ flatpak run io.github.secure_code_jpg.VideoPlayer
 ```
 
 The script saves `video-player.flatpak` in the repository root and reuses
-cached build stages. Omit `--install` to build the bundle alone. The first
-build downloads the Freedesktop 26.08 SDK and the pinned sources.
+cached build stages. Debug files stay in the local build directory. Omit
+`--install` to build the bundle alone. The first build downloads the
+Freedesktop 26.08 SDK and the pinned sources.
 
 On Secureblue, add `--secureblue` if `flatpak-validate-icon` reports
 `Permission denied` during export. This option applies to the export step.

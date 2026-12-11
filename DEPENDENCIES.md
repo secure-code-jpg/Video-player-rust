@@ -74,6 +74,24 @@ The Flatpak manifest pins MPV 0.42.0, FFmpeg 9.1, libass 0.17.5, libplacebo 7.38
 
 The resolved build provides the libmpv shared library with OpenGL, EGL, Wayland, DRM, VA-API and PulseAudio enabled. The standalone MPV executable and optional Lua, JavaScript, C plugins, archive, disc, capture, X11, Vulkan and unused audio backends are disabled. Direct DRM support uses libdisplay-info. FFmpeg disables networking, input devices, encoders, muxers and command-line programs. It enables only the local file, file descriptor and pipe protocols. The decoder and demuxer allowlists are recorded in Phase 10.
 
+The supplied 0.4 beta bundle's ELF entries resolve into these groups. The
+process map on Secureblue also showed runtime-provided driver dependencies.
+
+| Bundled component | Relevant direct library dependencies |
+| --- | --- |
+| Launcher | C runtime and compiler support |
+| Player worker | libmpv, EGL and standard runtime libraries |
+| libmpv | FFmpeg, libass, libplacebo, PulseAudio, Wayland, EGL, xkbcommon, DRM, libdisplay-info and VA-API |
+| FFmpeg | Other FFmpeg libraries, dav1d, libva and libva-drm |
+| libass | FreeType, HarfBuzz, Fontconfig and FriBidi |
+| libplacebo | C and C++ runtime and compiler support |
+
+X11 and GLX libraries in the supplied map are under the Freedesktop
+runtime or its GL extension. The app's ELF entries omit direct links to
+X11, GLX and libva-x11. The updated build disables libmpv's standalone
+Wayland EGL output and keeps the OpenGL render API, Wayland VA-API and
+DRM dependencies used for playback. [Build feature definitions](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build)
+
 The verification run loaded the packaged libass, libplacebo, libdisplay-info and all six FFmpeg libraries from `/app/lib`. Their FFmpeg library versions are 63.24.100 (avcodec), 12.8.100 (avfilter), 63.16.100 (avformat), 61.19.100 (avutil), 7.6.100 (swresample) and 10.5.100 (swscale). The libmpv client ABI probe passed. All ten bundled shared libraries had GNU_RELRO, immediate symbol binding and nonexecutable stacks. [Native build verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48574310256)
 
 The reduced FFmpeg build includes MOV, Matroska, ASS and SRT demuxers, and H.264, HEVC, AV1, AAC, MP3, Opus, FLAC, AC-3, SubRip and ASS-family decoders. The SDK supplies dav1d for software AV1. The enabled hardware accelerators are H.264, HEVC, and AV1 VA-API. FFmpeg enables `aformat`, `aresample`, `atempo`, `format` and `scale` alongside its graph input and output filters. The earlier installed audio and video codec matrix passed in MP4 and MKV. The restored H.264 path is pending installed validation. [Reduced build and codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
