@@ -20,8 +20,11 @@ use std::{
 use launcher::chooser::{Chooser, SelectionKind};
 use protocol::{Incoming, Message, SelectionError, Sender};
 use zbus::{
-    Address, Connection, Fd, Variant, address::Transport, connection::Builder,
-    export::futures_core::Stream, proxy::SignalStream,
+    Address, Connection, Fd, Variant,
+    address::Transport,
+    connection::Builder,
+    export::futures_core::Stream,
+    proxy::{CacheProperties, SignalStream},
 };
 use zruntime::{AsyncIo, Shared, SharedRuntime};
 
@@ -155,7 +158,10 @@ async fn connect() -> Result<Connection, Error> {
 pub(crate) async fn run() -> Result<(), Error> {
     let runtime = SharedRuntime::current().map_err(Error::Runtime)?;
     let connection = connect().await?;
-    let portal = FlatpakProxy::new(&connection).await?;
+    let portal = FlatpakProxy::builder(&connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?;
     let version = portal.version().await?;
     if version < MINIMUM_PORTAL_VERSION {
         return Err(Error::UnsupportedPortal(version));

@@ -47,6 +47,14 @@ The manifest requires Flatpak 1.18.6 on the 1.18 series and 1.19.4 on the 1.19
 series to select the releases with patched Spawn portal handling.
 [Flatpak Spawn advisory](https://github.com/flatpak/flatpak/security/advisories/GHSA-5jrj-948r-2wx6)
 
+On 11 December 2026 the direct Rust pins matched the latest stable releases
+and the stable Rust channel still supplied 1.100.1. Cargo updated the
+transitive color-processing crates `moxcms` to 0.8.2 and `pxfm` to 0.2.1.
+The locked x86-64 graph passed Cargo Deny against RustSec revision `9af89d8`.
+The Linux dependency tree includes Wayland and Glow with X11 and WGPU
+absent. libplacebo's optional OpenGL loader and FFmpeg's pipe protocol are
+disabled. Installed playback validation for these changes is pending.
+
 ## Freedesktop SDK 26.08 native inventory
 
 On 10 December 2026, upstream listed MPV 0.42.0 and FFmpeg 9.1 as the latest stable releases. The MPV release requires libass, libplacebo and six FFmpeg libraries. The packaged build passed the client ABI check with FFmpeg 9.1. [MPV release](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) · [MPV Meson dependencies](https://github.com/mpv-player/mpv/blob/v0.42.0/meson.build) · [FFmpeg releases](https://ffmpeg.org/download.html)
@@ -72,7 +80,7 @@ The Freedesktop SDK 26.08.6 source pins FFmpeg 8.1.4 and explicitly disables H.2
 
 The Flatpak manifest pins MPV 0.42.0, FFmpeg 9.1, libass 0.17.5, libplacebo 7.387.0 and libdisplay-info 0.4.0 by SHA-256. The build pins the OpenGL code generator and its Python dependencies to the commits selected by libplacebo. hwdata 0.414 supplies the PNP identification database when compiling libdisplay-info and is removed from the installed application. [Flatpak manifest](flatpak/io.github.secure_code_jpg.VideoPlayer.json)
 
-The resolved build provides the libmpv shared library with OpenGL, EGL, Wayland, DRM, VA-API and PulseAudio enabled. The standalone MPV executable and optional Lua, JavaScript, C plugins, archive, disc, capture, X11, Vulkan and unused audio backends are disabled. Direct DRM support uses libdisplay-info. FFmpeg disables networking, input devices, encoders, muxers and command-line programs. It enables only the local file, file descriptor and pipe protocols. The decoder and demuxer allowlists are recorded in Phase 10.
+The resolved build provides the libmpv shared library with OpenGL, EGL, Wayland, DRM, VA-API and PulseAudio enabled. The standalone MPV executable and optional Lua, JavaScript, C plugins, archive, disc, capture, X11, Vulkan and unused audio backends are disabled. Direct DRM support uses libdisplay-info. FFmpeg disables networking, input devices, encoders, muxers and command-line programs. It enables only the local file and file descriptor protocols. The decoder and demuxer allowlists are recorded in Phase 10.
 
 The supplied 0.4 beta bundle's ELF entries resolve into these groups. The
 process map on Secureblue also showed runtime-provided driver dependencies.
@@ -100,7 +108,7 @@ The reduced FFmpeg build includes MOV, Matroska, ASS, SRT, AAC, MP3 and FLAC dem
 
 The launcher pins `zbus` 6.6.0 with `default-rt` and `proxy`, `url` 2.5.9 with `std`, and `rustix` 1.1.6 with `fs` and `std`. All disable default features. The zbus runtime enables Unix and TCP transport support upstream. The launcher must use the Unix session bus, and the Flatpak must deny runtime network access. The launcher uses the already resolved `zruntime` 0.2.4 directly with its `runtime` and `helper` features to enforce startup and shutdown deadlines on the same runtime as zbus. This adds no crate to the resolved dependency set.
 
-The player pins `landlock` 0.4.8 to apply filesystem mutation restrictions before Ready. It uses the already resolved `libc` 0.2.191 for checked Linux resource-limit calls. The player also pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses the standard library and the existing rustix 1.1.6 crate with `fs`, `net`, and `std` enabled. Rustix creates the unnamed Unix sequenced-packet sockets and validates the type and access mode of received descriptors.
+The player pins `landlock` 0.4.8 to apply filesystem mutation restrictions before Ready. It applies checked Linux resource limits through rustix. The renderer uses the already resolved `libc` 0.2.191 to release free glibc pages after playback. The player also pins `eframe` 0.38.0 with `wayland`, `glow`, and `default_fonts` and disables defaults. The protocol crate uses the standard library and the existing rustix 1.1.6 crate with `fs`, `net`, and `std` enabled. Rustix creates the unnamed Unix sequenced-packet sockets and validates the type and access mode of received descriptors.
 
 [Cargo.lock](Cargo.lock) records all 336 resolved packages and registry checksums. The lockfile includes optional and cross-platform packages. The Linux feature tree and compiler artifacts showed no active clipboard, browser-link, X11, WGPU or ashpd dependencies. The duplicate report identified upstream requirements for different `rustix`, `thiserror` and `thiserror-impl` versions. Their upstream version constraints govern resolution.
 
@@ -200,7 +208,7 @@ The verification run recorded the following package versions and licences from C
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
+| moxcms | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
 | nohash-hasher | 0.2.0 | Apache-2.0 OR MIT |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
@@ -219,7 +227,7 @@ The verification run recorded the following package versions and licences from C
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
 | profiling | 1.0.18 | MIT OR Apache-2.0 |
 | protocol | 0.1.0 | AGPL-3.0-or-later |
-| pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
+| pxfm | 0.2.1 | BSD-3-Clause OR Apache-2.0 |
 | quick-xml | 0.41.0 | MIT |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |

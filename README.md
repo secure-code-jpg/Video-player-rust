@@ -2,7 +2,7 @@
 
 An offline video player for x86-64 Linux, designed for Wayland and Flatpak. It plays H.264, HEVC, and AV1 video in MP4 and MKV with embedded and external subtitles, Intel VA-API decoding, and a minimal egui interface.
 
-The trusted launcher uses the desktop FileChooser portal to obtain access to user-selected files and hand read-only descriptors to a restricted worker. The worker requires a Linux kernel with Landlock ABI 3 or later enabled. The playback worker uses libmpv for decoding and OpenGL for rendering. The same restricted worker can open replacement videos from the chooser.
+The trusted launcher uses the desktop FileChooser portal to obtain access to user-selected files and hand read-only descriptors to a restricted worker. The worker requires a Linux kernel with Landlock ABI 5 or later enabled. The playback worker uses libmpv for decoding and OpenGL for rendering. The same restricted worker can open replacement videos from the chooser.
 
 The project is in initial development. See [TASKS.md](TASKS.md) for the implementation roadmap.
 
@@ -23,7 +23,7 @@ flatpak run io.github.secure_code_jpg.VideoPlayer
 
 ## Build and run the test Flatpak
 
-Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Add Flathub to your user installation once.
+Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 5 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Add Flathub to your user installation once.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo

@@ -8,13 +8,10 @@ publish = false
 [lints]
 workspace = true
 
-[features]
-native-mpv = ["dep:eframe", "dep:raw-window-handle", "dep:rustix"]
-
 [dependencies]
-eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"], optional = true }
+eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"] }
 landlock = { version = "=0.4.8", default-features = false }
 libc = { version = "=0.2.191", default-features = false }
 protocol = { path = "../protocol" }
-raw-window-handle = { version = "=0.6.2", default-features = false, optional = true }
-rustix = { version = "=1.1.6", default-features = false, features = ["event", "fs", "net", "std"], optional = true }
+raw-window-handle = { version = "=0.6.2", default-features = false }
+rustix = { version = "=1.1.6", default-features = false, features = ["event", "fs", "net", "process", "std"] }

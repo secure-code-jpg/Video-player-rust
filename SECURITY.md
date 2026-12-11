@@ -1,15 +1,15 @@
 # Security architecture
 
-The launcher is the trusted process. It will call the FileChooser portal, validate local file URIs, open authorized files read-only, and transfer only approved descriptors. It supervises the player in a nested Flatpak sandbox. The player can reuse that sandbox for replacing media.
+The launcher is the trusted process. It calls the FileChooser portal, validate local file URIs, open authorized files read-only, and transfer only approved descriptors. It supervises the player in a nested Flatpak sandbox. The player can reuse that sandbox for replacing media.
 
-The player handles untrusted media and subtitles through libmpv. It will receive narrowly scoped IPC, display, audio and rendering access. Its intended policy excludes networking, unrestricted filesystem and D-Bus access, user scripts, plugins and persistent playback state.
+The player handles untrusted media and subtitles through libmpv. It receives narrowly scoped IPC, display, audio and rendering access. Its intended policy excludes networking, unrestricted filesystem and D-Bus access, user scripts, plugins and persistent playback state.
 
 Release requires tests of the installed Flatpak, including descriptor write isolation, sandbox permissions and cleanup after worker failure. See [THREAT_MODEL.md](THREAT_MODEL.md) for the trust boundaries and residual risks.
 
 ## Resource ownership
 
 - The launcher owns the read-only file and control descriptors it opens. Forwarding gives the worker its own descriptors. The launcher closes its copies once forwarding succeeds or when startup fails.
-- The worker owns each received descriptor and gives libmpv an internally generated `fd://` URI. Video and subtitle descriptors stay open through the asynchronous command reply and, if accepted, until libmpv has finished with the source. A video replacement retains the previous descriptor until libmpv reports the end of that file.
+- The worker owns each received descriptor and gives libmpv an internally generated `fd://` URI. Video, audio and subtitle descriptors stay open through the asynchronous command reply and, if accepted, until libmpv has finished with the source. A video replacement retains the previous descriptor until libmpv reports the end of that file.
 - The player owns the libmpv client and render context. Disable callbacks and free the render context on the rendering thread before destroying the client.
 - Create and destroy OpenGL resources on the rendering thread with the appropriate context current. The worker process owns all playback and rendering resources for its window.
 
@@ -25,7 +25,7 @@ and GPU memory can therefore exceed it.
 
 The launcher passes the worker one connected Unix sequenced-packet socket. It expects a versioned `Ready` packet during startup. Both endpoints have two-second send and receive deadlines. A full queue or idle receive returns a bounded error.
 
-The receiver checks message direction and accepts file descriptors only with a video or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Before Ready, the worker applies Landlock restrictions on writes, truncation, creation, deletion, renames and hard links. The Flatpak-provided DRM devices and `/dev/null` retain their device write access. Landlock ABI 3 or later is required and the worker exits if the kernel cannot enforce the policy. The expanded policy still needs verification inside the installed Flatpak.
+The receiver checks message direction and accepts file descriptors only with a video, audio or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Before Ready, the worker applies Landlock restrictions on writes, truncation, creation, deletion, renames, hard links and device ioctls. The Flatpak-provided DRM devices retain their write and ioctl access. `/dev/null` retains write access. Landlock ABI 5 or later is required and the worker exits if the kernel cannot enforce the policy. The expanded policy still needs verification inside the installed Flatpak.
 
 On startup failure, the launcher closes the control socket and gives the worker time to exit. If the worker stays alive, the launcher asks the Flatpak portal to kill the process group. [Installed shutdown and isolation checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48524342170)
 
