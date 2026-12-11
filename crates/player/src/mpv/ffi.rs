@@ -184,6 +184,12 @@ struct EventProperty {
     data: *mut c_void,
 }
 
+enum PropertyOutput<'a> {
+    Integer(&'a mut i64),
+    Flag(&'a mut c_int),
+    String(&'a mut *mut c_char),
+}
+
 pub(crate) enum Action {
     TogglePause,
     SeekBack,
@@ -566,16 +572,12 @@ impl WindowContext {
         } else {
             c"osd-msg"
         };
-        self.client.queue_command(
-            0,
-            [
-                osd.as_ptr(),
-                command.as_ptr(),
-                argument.as_ptr(),
-                value.map_or(ptr::null(), CStr::as_ptr),
-                ptr::null(),
-            ],
-        )
+        match value {
+            Some(value) => self
+                .client
+                .queue_command(0, &[osd, command, argument, value]),
+            None => self.client.queue_command(0, &[osd, command, argument]),
+        }
     }
 
     pub(crate) fn show_notice(&mut self, notice: PlaybackNotice) -> io::Result<()> {
@@ -589,15 +591,8 @@ impl WindowContext {
             PlaybackNotice::AudioSelection => c"Audio: ${current-tracks/audio/id:Off}",
             PlaybackNotice::SubtitleSelection => c"Subtitles: ${current-tracks/sub/id:Off}",
         };
-        self.client.queue_command(
-            0,
-            [
-                c"expand-properties".as_ptr(),
-                c"show-text".as_ptr(),
-                message.as_ptr(),
-                ptr::null(),
-            ],
-        )
+        self.client
+            .queue_command(0, &[c"expand-properties", c"show-text", message])
     }
 
     pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
@@ -648,15 +643,8 @@ impl WindowContext {
         }
         let uri =
             CString::new(format!("fd://{}", subtitle.as_raw_fd())).map_err(io::Error::other)?;
-        self.client.queue_command(
-            ADD_SUBTITLE_REPLY,
-            [
-                c"sub-add".as_ptr(),
-                uri.as_ptr(),
-                c"select".as_ptr(),
-                ptr::null(),
-            ],
-        )?;
+        self.client
+            .queue_command(ADD_SUBTITLE_REPLY, &[c"sub-add", &uri, c"select"])?;
         self.subtitles.playback_ended = false;
         self.subtitles.pending = Some(subtitle);
         Ok(())
@@ -686,15 +674,8 @@ impl WindowContext {
             Some(id) => CString::new(id.to_string()).map_err(io::Error::other)?,
             None => c"no".to_owned(),
         };
-        self.client.queue_command(
-            reply,
-            [
-                c"set".as_ptr(),
-                property.as_ptr(),
-                value.as_ptr(),
-                ptr::null(),
-            ],
-        )
+        self.client
+            .queue_command(reply, &[c"set", property, &value])
     }
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
@@ -899,25 +880,35 @@ impl Client {
     }
 
     pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
-        let args = [
-            c"loadfile".as_ptr(),
-            uri.as_ptr(),
-            c"replace".as_ptr(),
-            c"-1".as_ptr(),
-            c"aid=auto,sid=no,sub-delay=0".as_ptr(),
-            ptr::null(),
-        ];
-        self.queue_command(LOAD_VIDEO_REPLY, args)
+        self.queue_command(
+            LOAD_VIDEO_REPLY,
+            &[
+                c"loadfile",
+                uri,
+                c"replace",
+                c"-1",
+                c"aid=auto,sid=no,sub-delay=0",
+            ],
+        )
     }
 
-    fn queue_command<const COUNT: usize>(
-        &mut self,
-        id: u64,
-        args: [*const c_char; COUNT],
-    ) -> io::Result<()> {
-        // SAFETY: The callers supply valid C strings in a null-terminated array.
-        // libmpv copies the arguments before returning.
-        let result = unsafe { mpv_command_async(self.handle.as_ptr(), id, args.as_ptr()) };
+    fn queue_command(&mut self, id: u64, args: &[&CStr]) -> io::Result<()> {
+        const MAX_COMMAND_ARGS: usize = 5;
+        let mut pointers = [ptr::null(); MAX_COMMAND_ARGS + 1];
+        let slots = pointers[..MAX_COMMAND_ARGS]
+            .get_mut(..args.len())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Too many playback command arguments.",
+                )
+            })?;
+        for (slot, arg) in slots.iter_mut().zip(args) {
+            *slot = arg.as_ptr();
+        }
+        // SAFETY: The referenced C strings live through the call. At least
+        // one null pointer follows the arguments, which libmpv copies.
+        let result = unsafe { mpv_command_async(self.handle.as_ptr(), id, pointers.as_ptr()) };
         if result < 0 {
             return Err(io::Error::other(mpv_error_message(result)));
         }
@@ -925,36 +916,34 @@ impl Client {
     }
 
     fn int_property(&self, name: &str) -> Option<i64> {
-        // SAFETY: libmpv stores an i64 for MPV_FORMAT_INT64.
-        unsafe { self.property(name, MPV_FORMAT_INT64) }
+        let mut value = 0;
+        self.property(name, PropertyOutput::Integer(&mut value))?;
+        Some(value)
     }
 
     fn flag_property(&self, name: &str) -> bool {
-        // SAFETY: libmpv stores a C int for MPV_FORMAT_FLAG.
-        unsafe { self.property::<c_int>(name, MPV_FORMAT_FLAG) }.is_some_and(|value| value != 0)
+        let mut value = 0;
+        self.property(name, PropertyOutput::Flag(&mut value))
+            .is_some()
+            && value != 0
     }
 
-    /// The caller must supply storage of the exact Rust equivalent of the C
-    /// output type for this libmpv format.
-    unsafe fn property<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
+    fn property(&self, name: &str, output: PropertyOutput<'_>) -> Option<()> {
         let name = CString::new(name).ok()?;
-        let mut value = T::default();
-        // SAFETY: The caller guarantees that the storage matches the format.
-        // The property name and output storage remain live for the call.
-        let result = unsafe {
-            mpv_get_property(
-                self.handle.as_ptr(),
-                name.as_ptr(),
-                format,
-                ptr::from_mut(&mut value).cast(),
-            )
+        let (format, data) = match output {
+            PropertyOutput::Integer(value) => (MPV_FORMAT_INT64, ptr::from_mut(value).cast()),
+            PropertyOutput::Flag(value) => (MPV_FORMAT_FLAG, ptr::from_mut(value).cast()),
+            PropertyOutput::String(value) => (MPV_FORMAT_STRING, ptr::from_mut(value).cast()),
         };
-        (result >= 0).then_some(value)
+        // SAFETY: Each format uses its corresponding writable storage above.
+        // The client, property name and output remain live throughout the call.
+        let result = unsafe { mpv_get_property(self.handle.as_ptr(), name.as_ptr(), format, data) };
+        (result >= 0).then_some(())
     }
 
     fn string_property<T>(&self, name: &str, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        // SAFETY: libmpv stores a char pointer for MPV_FORMAT_STRING.
-        let value: *mut c_char = unsafe { self.property(name, MPV_FORMAT_STRING) }?;
+        let mut value = ptr::null_mut();
+        self.property(name, PropertyOutput::String(&mut value))?;
         let value = NonNull::new(value)?;
         // SAFETY: For MPV_FORMAT_STRING libmpv returns an owned NUL-terminated
         // string. The callback receives bytes only for the duration of this call.
