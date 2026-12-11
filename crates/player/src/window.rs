@@ -494,6 +494,21 @@ impl PlayerWindow<'_> {
         }
     }
 
+    fn update_video_cursor(&self, ui: &egui::Ui, over_controls: bool) {
+        if !self.fullscreen || over_controls || self.selecting {
+            return;
+        }
+        let screen = ui.ctx().content_rect();
+        if ui.input(|input| {
+            input.pointer.hover_pos().is_some_and(|position| {
+                screen.contains(position)
+                    && !screen.shrink(FULLSCREEN_CURSOR_EDGE).contains(position)
+            })
+        }) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
+    }
+
     fn timeline(&mut self, ui: &mut egui::Ui) {
         let Some(duration) = self.duration.filter(|duration| *duration > 0.0) else {
             return;
@@ -756,17 +771,7 @@ impl eframe::App for PlayerWindow<'_> {
         let playback_active = self.playback.can_control();
         self.observe_position(ui.ctx(), playback_active && !hide_playback_controls);
         if playback_active && hide_playback_controls {
-            if self.fullscreen {
-                let rect = ui.clip_rect();
-                if ui.input(|input| {
-                    input.pointer.hover_pos().is_some_and(|position| {
-                        rect.contains(position)
-                            && !rect.shrink(FULLSCREEN_CURSOR_EDGE).contains(position)
-                    })
-                }) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-                }
-            }
+            self.update_video_cursor(ui, popup_open);
             if scrolled {
                 self.volume_wheel(ui, popup_open);
             }
@@ -832,16 +837,30 @@ impl eframe::App for PlayerWindow<'_> {
                     })
                     .response
             });
-            if scrolled {
+            if self.fullscreen || scrolled {
                 let over_controls = popup_open
+                    || egui::Popup::is_any_open(ui.ctx())
                     || ui.rect_contains_pointer(open_row.response.rect)
                     || ui.rect_contains_pointer(controls.inner.rect);
-                self.volume_wheel(ui, over_controls);
+                self.update_video_cursor(ui, over_controls);
+                if scrolled {
+                    self.volume_wheel(ui, over_controls);
+                }
             }
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let report = self
+            .playback_error
+            .borrow()
+            .as_ref()
+            .or_else(|| self.paint_error.get())
+            .map_or(Message::Closing, |error| {
+                Message::WorkerError(error.to_string())
+            });
+        // Start the launcher's shutdown deadline before native teardown.
+        let _ = protocol::send_control(self.control, report, None);
         drop(self.render.take());
     }
 
