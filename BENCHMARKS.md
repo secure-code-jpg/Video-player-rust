@@ -32,6 +32,19 @@ video in the same window on the rebuilt Flatpak with the worker data limit.
 Decoder selection, frame-drop counts and resource samples for this clip are
 pending.
 
+## Memory after playback
+
+On Secureblue, anonymous PSS measured 21.4 MiB in a fresh empty window,
+129.7 MiB during playback, and 131.9 MiB after EOF in the same worker.
+Earlier runs also showed PSS increasing when the clip was opened again
+after EOF.
+
+The worker now runs the idle renderer reset in its OpenGL paint callback
+with the same context and state setup as regular rendering. On glibc, it
+then asks the allocator to return free pages to the OS once. Compare
+anonymous PSS one minute after EOF using the same clip and window size.
+Results for the rebuilt Flatpak are pending.
+
 ## Demux buffer budget
 
 The pinned libmpv defaults to 150 MiB for the forward demux queue and 50 MiB

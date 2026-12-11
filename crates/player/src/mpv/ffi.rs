@@ -389,6 +389,7 @@ pub(crate) struct WindowContext {
 
 pub(crate) struct RenderTarget {
     renderer: AtomicPtr<RenderHandle>,
+    idle_cleanup_pending: AtomicBool,
     egl: usize,
     owner: ThreadId,
 }
@@ -417,15 +418,35 @@ impl RenderTarget {
             internal_format: 0,
         };
         let mut flip: c_int = 1;
+        let mut skip: c_int = 1;
+        let mut wait: c_int = 0;
+        let cleanup = self.idle_cleanup_pending.load(Ordering::Relaxed);
+        let (first, second) = if cleanup {
+            (
+                RenderParam {
+                    kind: RENDER_SKIP,
+                    data: ptr::from_mut(&mut skip).cast(),
+                },
+                RenderParam {
+                    kind: RENDER_BLOCK_FOR_TARGET_TIME,
+                    data: ptr::from_mut(&mut wait).cast(),
+                },
+            )
+        } else {
+            (
+                RenderParam {
+                    kind: RENDER_OPENGL_FBO,
+                    data: ptr::from_mut(&mut fbo).cast(),
+                },
+                RenderParam {
+                    kind: RENDER_FLIP_Y,
+                    data: ptr::from_mut(&mut flip).cast(),
+                },
+            )
+        };
         let mut params = [
-            RenderParam {
-                kind: RENDER_OPENGL_FBO,
-                data: ptr::from_mut(&mut fbo).cast(),
-            },
-            RenderParam {
-                kind: RENDER_FLIP_Y,
-                data: ptr::from_mut(&mut flip).cast(),
-            },
+            first,
+            second,
             RenderParam {
                 kind: RENDER_END,
                 data: ptr::null_mut(),
@@ -444,9 +465,22 @@ impl RenderTarget {
             mpv_render_context_render(renderer, params.as_mut_ptr())
         };
         if result < 0 {
+            let operation = if cleanup {
+                "reset the idle renderer"
+            } else {
+                "render the video"
+            };
             return Err(io::Error::other(format!(
-                "Could not render the video ({result})."
+                "Could not {operation} ({result})."
             )));
+        }
+        if cleanup {
+            self.idle_cleanup_pending.store(false, Ordering::Relaxed);
+            #[cfg(target_env = "gnu")]
+            // SAFETY: malloc_trim is thread-safe and releases only free allocator pages.
+            unsafe {
+                libc::malloc_trim(0);
+            }
         }
         Ok(())
     }
@@ -522,6 +556,7 @@ impl WindowContext {
         Ok(Self {
             target: Arc::new(RenderTarget {
                 renderer: AtomicPtr::new(renderer.as_ptr()),
+                idle_cleanup_pending: AtomicBool::new(false),
                 egl: egl.as_ptr().addr(),
                 owner: thread::current().id(),
             }),
@@ -681,7 +716,15 @@ impl WindowContext {
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
         match &event {
-            Event::VideoLoadReply(result) => self.video.complete_load(result.is_ok())?,
+            Event::VideoLoadReply(result) => {
+                self.video.complete_load(result.is_ok())?;
+                if result.is_ok() {
+                    // Normal rendering will apply any outstanding native reset.
+                    self.target
+                        .idle_cleanup_pending
+                        .store(false, Ordering::Relaxed);
+                }
+            }
             Event::FileLoaded => {
                 // The UI clears these values per file. A replacement can have
                 // the same duration or decoder, so request fresh observations.
@@ -729,38 +772,20 @@ impl WindowContext {
         matches!(&self.video.pending, Some(PendingVideo::Replacing(_)))
     }
 
-    pub(crate) fn release_idle_video(&self) -> io::Result<bool> {
-        if self.video.current.is_some() || self.video.pending.is_some() || !self.target.is_current()
-        {
-            return Ok(false);
+    pub(crate) fn request_idle_cleanup(&self) {
+        // The idle event follows video output teardown. A pending load must
+        // finish before the callback applies the idle reset.
+        if self.video.current.is_none() {
+            self.target
+                .idle_cleanup_pending
+                .store(true, Ordering::Relaxed);
         }
-        let renderer = self.target.renderer.load(Ordering::Relaxed);
-        let mut skip: c_int = 1;
-        let mut wait: c_int = 0;
-        let mut params = [
-            RenderParam {
-                kind: RENDER_SKIP,
-                data: ptr::from_mut(&mut skip).cast(),
-            },
-            RenderParam {
-                kind: RENDER_BLOCK_FOR_TARGET_TIME,
-                data: ptr::from_mut(&mut wait).cast(),
-            },
-            RenderParam {
-                kind: RENDER_END,
-                data: ptr::null_mut(),
-            },
-        ];
-        // SAFETY: In this live WindowContext the renderer is still owned and
-        // current. On the pinned libmpv, the idle event follows VO teardown.
-        // Skip mode applies the pending reset without drawing or waiting.
-        let result = unsafe { mpv_render_context_render(renderer, params.as_mut_ptr()) };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not release the idle video surfaces ({result})."
-            )));
-        }
-        Ok(true)
+    }
+
+    pub(crate) fn idle_cleanup_pending(&self) -> bool {
+        self.video.current.is_none()
+            && self.video.pending.is_none()
+            && self.target.idle_cleanup_pending.load(Ordering::Relaxed)
     }
 }
 
