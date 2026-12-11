@@ -383,6 +383,7 @@ pub(crate) struct WindowContext {
 
 pub(crate) struct RenderTarget {
     renderer: AtomicPtr<RenderHandle>,
+    idle_reset_pending: AtomicBool,
     egl: usize,
     owner: ThreadId,
 }
@@ -403,6 +404,9 @@ impl RenderTarget {
         let renderer = self.renderer.load(Ordering::Relaxed);
         if renderer.is_null() {
             return Ok(());
+        }
+        if self.idle_reset_pending.load(Ordering::Relaxed) {
+            return self.release_idle_video();
         }
         let mut fbo = OpenGlFbo {
             framebuffer: 0,
@@ -442,6 +446,43 @@ impl RenderTarget {
                 "Could not render the video ({result})."
             )));
         }
+        Ok(())
+    }
+
+    fn release_idle_video(&self) -> io::Result<()> {
+        if !self.idle_reset_pending.load(Ordering::Relaxed) || !self.is_current() {
+            return Ok(());
+        }
+        let renderer = self.renderer.load(Ordering::Relaxed);
+        if renderer.is_null() {
+            return Ok(());
+        }
+        let mut skip: c_int = 1;
+        let mut wait: c_int = 0;
+        let mut params = [
+            RenderParam {
+                kind: RENDER_SKIP,
+                data: ptr::from_mut(&mut skip).cast(),
+            },
+            RenderParam {
+                kind: RENDER_BLOCK_FOR_TARGET_TIME,
+                data: ptr::from_mut(&mut wait).cast(),
+            },
+            RenderParam {
+                kind: RENDER_END,
+                data: ptr::null_mut(),
+            },
+        ];
+        // SAFETY: The renderer is live and the original EGL context is current
+        // on its owner thread. The idle event follows VO teardown.
+        // Skip mode applies the pending reset without drawing or waiting.
+        let result = unsafe { mpv_render_context_render(renderer, params.as_mut_ptr()) };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not release the idle video surfaces ({result})."
+            )));
+        }
+        self.idle_reset_pending.store(false, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -516,6 +557,7 @@ impl WindowContext {
         Ok(Self {
             target: Arc::new(RenderTarget {
                 renderer: AtomicPtr::new(renderer.as_ptr()),
+                idle_reset_pending: AtomicBool::new(false),
                 egl: egl.as_ptr().addr(),
                 owner: thread::current().id(),
             }),
@@ -700,8 +742,15 @@ impl WindowContext {
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
         match &event {
-            Event::VideoLoadReply(result) => self.video.complete_load(result.is_ok())?,
+            Event::VideoLoadReply(result) => {
+                self.video.complete_load(result.is_ok())?;
+                if result.is_ok() {
+                    // The next normal render applies any native pending reset.
+                    self.target.idle_reset_pending.store(false, Ordering::Relaxed);
+                }
+            }
             Event::FileLoaded => {
+                self.target.idle_reset_pending.store(false, Ordering::Relaxed);
                 // The UI clears these values per file. A replacement can have
                 // the same duration or decoder, so request fresh observations.
                 for (id, name, format) in [
@@ -748,38 +797,23 @@ impl WindowContext {
         matches!(&self.video.pending, Some(PendingVideo::Replacing(_)))
     }
 
-    pub(crate) fn release_idle_video(&self) -> io::Result<bool> {
-        if self.video.current.is_some() || self.video.pending.is_some() || !self.target.is_current()
-        {
-            return Ok(false);
+    pub(crate) fn request_idle_cleanup(&self) {
+        if self.video.current.is_none() {
+            self.target.idle_reset_pending.store(true, Ordering::Relaxed);
         }
-        let renderer = self.target.renderer.load(Ordering::Relaxed);
-        let mut skip: c_int = 1;
-        let mut wait: c_int = 0;
-        let mut params = [
-            RenderParam {
-                kind: RENDER_SKIP,
-                data: ptr::from_mut(&mut skip).cast(),
-            },
-            RenderParam {
-                kind: RENDER_BLOCK_FOR_TARGET_TIME,
-                data: ptr::from_mut(&mut wait).cast(),
-            },
-            RenderParam {
-                kind: RENDER_END,
-                data: ptr::null_mut(),
-            },
-        ];
-        // SAFETY: In this live WindowContext the renderer is still owned and
-        // current. On the pinned libmpv, the idle event follows VO teardown.
-        // Skip mode applies the pending reset without drawing or waiting.
-        let result = unsafe { mpv_render_context_render(renderer, params.as_mut_ptr()) };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not release the idle video surfaces ({result})."
-            )));
+    }
+
+    pub(crate) fn idle_cleanup_pending(&self) -> bool {
+        self.video.current.is_none()
+            && self.video.pending.is_none()
+            && self.target.idle_reset_pending.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn release_idle_video(&self) -> io::Result<()> {
+        if self.idle_cleanup_pending() {
+            self.target.release_idle_video()?;
         }
-        Ok(true)
+        Ok(())
     }
 }
 

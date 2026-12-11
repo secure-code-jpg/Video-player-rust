@@ -31,15 +31,18 @@ def process_sample(process: Path) -> ProcessSample:
     )
 
 
-def proportional_memory(process: Path) -> int | None:
+def proportional_memory(process: Path) -> tuple[int | None, ...]:
+    keys = ("Pss", "Pss_Anon", "Pss_File", "Pss_Shmem", "Private_Dirty")
+    values: dict[str, int] = {}
     try:
         with (process / "smaps_rollup").open() as rollup:
             for line in rollup:
-                if line.startswith("Pss:"):
-                    return int(line.split()[1])
+                key, _, value = line.partition(":")
+                if key in keys:
+                    values[key] = int(value.split()[0])
     except (PermissionError, FileNotFoundError, ProcessLookupError):
-        pass
-    return None
+        return (None,) * len(keys)
+    return tuple(values.get(key) for key in keys)
 
 
 def descriptor_count(process: Path) -> int | None:
@@ -58,7 +61,10 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
     started = previous_at = time.monotonic()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
-        ["elapsed_s", "cpu_pct_one_core", "rss_kib", "pss_kib", "threads", "fds"]
+        [
+            "elapsed_s", "cpu_pct_one_core", "rss_kib", "pss_kib", "threads", "fds",
+            "pss_anon_kib", "pss_file_kib", "pss_shmem_kib", "private_dirty_kib",
+        ]
     )
     sys.stdout.flush()
 
@@ -72,7 +78,7 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
         cpu_seconds = (current.cpu_ticks - previous.cpu_ticks) / ticks_per_second
         cpu_percent = 100.0 * cpu_seconds / (measured_at - previous_at)
         rss_kib = current.rss_pages * bytes_per_page // 1024
-        pss_kib = proportional_memory(process) if include_pss else None
+        memory = proportional_memory(process) if include_pss else (None,) * 5
         fds = descriptor_count(process)
         # A PID can disappear or be recycled during the optional /proc reads.
         if process_sample(process).start_ticks != current.start_ticks:
@@ -82,9 +88,10 @@ def sample(pid: int, interval_seconds: int, count: int, include_pss: bool) -> No
                 f"{measured_at - started:.3f}",
                 f"{cpu_percent:.2f}",
                 rss_kib,
-                pss_kib,
+                memory[0],
                 current.threads,
                 fds,
+                *memory[1:],
             ]
         )
         sys.stdout.flush()

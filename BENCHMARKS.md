@@ -82,3 +82,27 @@ renderer, this avoids the separate full-resolution chroma upscaling pass for
 subsampled sources. The trade-off is softer reconstruction around fine color
 edges. Luma scaling, HDR tone mapping and frame-drop policy use the existing
 settings. Record image quality and Render/3D engine use in the same comparison.
+
+## Playback memory retention follow-up
+
+The idle reset is requested after end-of-file and idle, with an OpenGL paint
+callback fallback if the original EGL context is not current during logic.
+An accepted load cancels the obsolete idle request; active playback
+continues through the existing render path. No cache, decoding or sandbox
+limits are changed. This addresses a possible missed idle reset, not a proven
+cause of memory growth during uninterrupted playback.
+
+The host sampler now records anonymous, file-backed and shared PSS and private
+dirty memory when `--pss` is selected. Compare the baseline and fix branch on
+the same runtime and media, using one worker PID per run:
+
+```sh
+python3 tools/sample-playback.py "$(pgrep -n -x player)" --interval 10 --samples 360 --pss > retention.csv
+```
+
+Record the time of each transition: empty window, continuous playback, paused,
+EOF/idle, replacement playback. Repeat with a fixed window size and the same
+video. Look for a sustained anonymous PSS slope after warm-up, a rise after each
+replacement, and increasing descriptor counts. An RSS plateau alone does not
+prove that there is no leak. Actual Flatpak build, regression and hardware
+measurements are pending.

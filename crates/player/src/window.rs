@@ -119,7 +119,6 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     subtitles: Vec::new(),
                     subtitles_dirty: false,
                     subtitle_delay_ms: 0,
-                    idle_cleanup_pending: false,
                     status: None,
                     decoder: None,
                     speed: 100,
@@ -267,7 +266,6 @@ struct PlayerWindow<'a> {
     subtitles: Vec<MediaTrack>,
     subtitles_dirty: bool,
     subtitle_delay_ms: i32,
-    idle_cleanup_pending: bool,
     status: Option<String>,
     decoder: Option<Decoder>,
     speed: u16,
@@ -528,7 +526,6 @@ impl PlayerWindow<'_> {
         self.subtitles_dirty = false;
         self.subtitle_delay_ms = 0;
         self.volume_scroll = 0.0;
-        self.idle_cleanup_pending = false;
         self.position = None;
         self.duration = None;
         self.scrub = None;
@@ -606,8 +603,11 @@ impl eframe::App for PlayerWindow<'_> {
                     }
                 }
                 Ok(Event::Idle) => {
-                    self.idle_cleanup_pending =
-                        matches!(self.playback, PlaybackState::Ended | PlaybackState::Error);
+                    if matches!(self.playback, PlaybackState::Ended | PlaybackState::Error)
+                        && let Some(render) = &self.render
+                    {
+                        render.request_idle_cleanup();
+                    }
                 }
                 Ok(Event::FileLoaded) => {
                     self.playback = PlaybackState::Playing.with_pause(self.paused);
@@ -675,16 +675,11 @@ impl eframe::App for PlayerWindow<'_> {
         if remaining == 0 {
             context.request_repaint_after(PLAYBACK_PASS_DELAY);
         }
-        if self.idle_cleanup_pending
-            && let Some(render) = &self.render
+        if let Some(render) = &self.render
+            && render.idle_cleanup_pending()
+            && let Err(error) = render.release_idle_video()
         {
-            match render.release_idle_video() {
-                Ok(released) => self.idle_cleanup_pending = !released,
-                Err(error) => {
-                    self.idle_cleanup_pending = false;
-                    self.fail(context, error);
-                }
-            }
+            self.fail(context, error);
         }
         if context.input(|input| input.viewport().visible() == Some(false)) {
             self.observe_position(context, false);
@@ -723,7 +718,7 @@ impl eframe::App for PlayerWindow<'_> {
             || self
                 .render
                 .as_ref()
-                .is_some_and(WindowContext::replacing_video)
+                .is_some_and(|render| render.replacing_video() || render.idle_cleanup_pending())
         {
             ui.painter().add(egui::PaintCallback {
                 rect: ui.clip_rect(),
