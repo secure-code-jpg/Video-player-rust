@@ -1,4 +1,7 @@
 /target/
+/.flatpak-build/
+/.flatpak-builder/
+/video-player.flatpak
 *.tmp
 *~
 /tests/media/

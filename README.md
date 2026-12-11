@@ -8,27 +8,27 @@ The project is in initial development. See [TASKS.md](TASKS.md) for the implemen
 
 ## Build and run the test Flatpak
 
-Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Run these commands from the repository root.
+Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Add Flathub to your user installation once.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-flatpak-builder --user --install --install-deps-from=flathub flatpak-build flatpak/io.github.secure_code_jpg.VideoPlayer.json
+```
+
+From the checkout, build and install after each source update.
+
+```sh
+./tools/build-flatpak.sh --install
 flatpak run io.github.secure_code_jpg.VideoPlayer
 ```
 
-The first build downloads the Freedesktop 26.08 SDK and pinned sources, including Rust, FFmpeg and libmpv. Use an empty output directory when starting a separate build.
+The script saves `video-player.flatpak` in the repository root and reuses
+cached build stages. Omit `--install` to build the bundle alone. The first
+build downloads the Freedesktop 26.08 SDK and the pinned sources.
 
-If Secureblue reports `Permission denied` from `flatpak-validate-icon` at
-the export step, reuse the finished build directory.
-
-```sh
-flatpak build-export --disable-sandbox flatpak-local-repo flatpak-build &&
-flatpak build-bundle flatpak-local-repo video-player.flatpak io.github.secure_code_jpg.VideoPlayer &&
-flatpak install --user --reinstall ./video-player.flatpak
-```
-
-The export option applies to the icon validator. The app still runs through
-Flatpak with its runtime sandbox.
+On Secureblue, add `--secureblue` if `flatpak-validate-icon` reports
+`Permission denied` during export. This option applies to the export step.
+Set `FLATPAK_BUILD_JOBS=1` to reduce peak memory during compilation. The
+script defaults to two build jobs.
 
 ## Subtitles
 
