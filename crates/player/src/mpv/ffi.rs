@@ -17,19 +17,27 @@ use std::{
     thread::{self, ThreadId},
 };
 
+use eframe::glow::{self, HasContext};
 use rustix::event::{EventfdFlags, eventfd};
 
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
 const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
 const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
+const MPV_FORMAT_NONE: c_int = 0;
 const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_FLAG: c_int = 3;
+const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 const DECODER_PROPERTY: u64 = 1;
 const POSITION_PROPERTY: u64 = 2;
 const DURATION_PROPERTY: u64 = 3;
 const PAUSE_PROPERTY: u64 = 4;
+const TRACKS_PROPERTY: u64 = 5;
+const SUBTITLE_SELECTION_PROPERTY: u64 = 6;
+const ADD_SUBTITLE_REPLY: u64 = 1;
+const MAX_TRACKS_SCANNED: i64 = 64;
+const MAX_EXTERNAL_SUBTITLES: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
 const MPV_END_FILE_REASON_EOF: c_uint = 0;
@@ -72,6 +80,8 @@ pub(crate) enum Event {
     Paused(bool),
     CommandFailed(String),
     PlaybackError(String),
+    SubtitleTracksChanged,
+    SubtitleAdded(Result<(), String>),
     Other,
 }
 
@@ -88,6 +98,20 @@ fn decoder_from_mpv(value: &CStr) -> Decoder {
         b"vaapi" => Decoder::Vaapi,
         _ => Decoder::OtherHardware,
     }
+}
+
+pub(crate) struct SubtitleTrack {
+    pub(crate) id: i64,
+    pub(crate) language: Option<String>,
+    pub(crate) external: bool,
+    pub(crate) selected: bool,
+}
+
+#[derive(Default)]
+struct ExternalSubtitles {
+    retained: Vec<File>,
+    pending: Option<File>,
+    playback_ended: bool,
 }
 
 #[repr(C)]
@@ -157,6 +181,7 @@ unsafe extern "C" {
         value: *const c_char,
     ) -> c_int;
     fn mpv_initialize(handle: *mut MpvHandle) -> c_int;
+    fn mpv_free(data: *mut c_void);
     fn mpv_get_property(
         handle: *mut MpvHandle,
         name: *const c_char,
@@ -218,6 +243,7 @@ pub(crate) struct WindowContext {
     media: ManuallyDrop<Option<File>>,
     pending_media: ManuallyDrop<Option<File>>,
     properties_observed: bool,
+    subtitles: ManuallyDrop<ExternalSubtitles>,
 }
 
 pub(crate) struct RenderTarget {
@@ -232,7 +258,7 @@ impl RenderTarget {
         self.owner == thread::current().id() && unsafe { eglGetCurrentContext() }.addr() == self.egl
     }
 
-    pub(crate) fn paint(&self, width: i32, height: i32) -> io::Result<()> {
+    pub(crate) fn paint(&self, gl: &glow::Context, width: i32, height: i32) -> io::Result<()> {
         if width <= 0 || height <= 0 {
             return Ok(());
         }
@@ -267,8 +293,11 @@ impl RenderTarget {
         // SAFETY: This path only runs on the owner thread with the original
         // context current. Destruction is serialized on that same thread.
         // Glow is painting the default framebuffer and the parameters live
-        // through the call.
+        // through the call. Glow reapplies its paint state after the callback.
         let result = unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.use_program(None);
             mpv_render_context_update(renderer);
             mpv_render_context_render(renderer, params.as_mut_ptr())
         };
@@ -358,6 +387,7 @@ impl WindowContext {
             media: ManuallyDrop::new(None),
             pending_media: ManuallyDrop::new(None),
             properties_observed: false,
+            subtitles: ManuallyDrop::new(ExternalSubtitles::default()),
         })
     }
 
@@ -449,6 +479,8 @@ impl WindowContext {
                 (POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE),
                 (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
                 (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
+                (TRACKS_PROPERTY, c"track-list", MPV_FORMAT_NONE),
+                (SUBTITLE_SELECTION_PROPERTY, c"sid", MPV_FORMAT_NONE),
             ] {
                 // SAFETY: This initialized handle is exclusively owned, and each
                 // name is static. Fixed IDs identify the property events.
@@ -474,12 +506,68 @@ impl WindowContext {
         Ok(())
     }
 
+    pub(crate) fn add_subtitle(&mut self, subtitle: File) -> io::Result<()> {
+        if self.subtitles.pending.is_some()
+            || self.subtitles.retained.len() >= MAX_EXTERNAL_SUBTITLES
+        {
+            return Err(io::Error::other(
+                "At most four external subtitle files can be loaded per video.",
+            ));
+        }
+        let uri =
+            CString::new(format!("fd://{}", subtitle.as_raw_fd())).map_err(io::Error::other)?;
+        self.client.queue_command(
+            ADD_SUBTITLE_REPLY,
+            [
+                c"sub-add".as_ptr(),
+                uri.as_ptr(),
+                c"select".as_ptr(),
+                ptr::null(),
+            ],
+        )?;
+        self.subtitles.playback_ended = false;
+        self.subtitles.pending = Some(subtitle);
+        Ok(())
+    }
+
+    pub(crate) fn subtitle_tracks(&self) -> Vec<SubtitleTrack> {
+        let count = self.client.int_property("track-list/count").unwrap_or(0);
+        (0..count.min(MAX_TRACKS_SCANNED))
+            .filter_map(|index| self.client.subtitle_track(index))
+            .collect()
+    }
+
+    pub(crate) fn select_subtitle(&mut self, track: Option<i64>) -> io::Result<()> {
+        let value = match track {
+            Some(id) => CString::new(id.to_string()).map_err(io::Error::other)?,
+            None => c"no".to_owned(),
+        };
+        self.client.queue_command(
+            0,
+            [
+                c"set".as_ptr(),
+                c"sid".as_ptr(),
+                value.as_ptr(),
+                ptr::null(),
+            ],
+        )
+    }
+
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
+        if let Event::SubtitleAdded(result) = &event
+            && let Some(file) = self.subtitles.pending.take()
+            && result.is_ok()
+            && !self.subtitles.playback_ended
+        {
+            self.subtitles.retained.push(file);
+        }
         if matches!(
             &event,
             Event::EndOfFile | Event::FileEnded | Event::PlaybackError(_)
         ) {
+            self.subtitles.retained.clear();
+            self.subtitles.playback_ended = true;
             if let Some(media) = self.pending_media.take() {
                 let previous = self.media.take();
                 *self.media = Some(media);
@@ -528,6 +616,7 @@ impl Drop for WindowContext {
             ManuallyDrop::drop(&mut self.client);
             ManuallyDrop::drop(&mut self.media);
             ManuallyDrop::drop(&mut self.pending_media);
+            ManuallyDrop::drop(&mut self.subtitles);
         }
     }
 }
@@ -609,7 +698,14 @@ impl Client {
 
     pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
         self.command(
-            [c"loadfile".as_ptr(), uri.as_ptr(), ptr::null()],
+            [
+                c"loadfile".as_ptr(),
+                uri.as_ptr(),
+                c"replace".as_ptr(),
+                c"-1".as_ptr(),
+                c"sid=no".as_ptr(),
+                ptr::null(),
+            ],
             "Could not load the selected video",
         )
     }
@@ -628,6 +724,77 @@ impl Client {
         Ok(())
     }
 
+    fn queue_command<const COUNT: usize>(
+        &mut self,
+        id: u64,
+        args: [*const c_char; COUNT],
+    ) -> io::Result<()> {
+        // SAFETY: Both callers supply valid C strings in a null-terminated array.
+        // libmpv copies the arguments before returning.
+        let result = unsafe { mpv_command_async(self.handle.as_ptr(), id, args.as_ptr()) };
+        if result < 0 {
+            return Err(io::Error::other(mpv_error_message(result)));
+        }
+        Ok(())
+    }
+
+    fn int_property(&self, name: &str) -> Option<i64> {
+        self.property(name, MPV_FORMAT_INT64)
+    }
+
+    fn property<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
+        let name = CString::new(name).ok()?;
+        let mut value = T::default();
+        // SAFETY: This is called only with storage matching the requested libmpv
+        // format (i64, c_int, or a pointer to a libmpv-owned C string).
+        let result = unsafe {
+            mpv_get_property(
+                self.handle.as_ptr(),
+                name.as_ptr(),
+                format,
+                ptr::from_mut(&mut value).cast(),
+            )
+        };
+        (result >= 0).then_some(value)
+    }
+
+    fn string_property<T>(&self, name: &str, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        let value: *mut c_char = self.property(name, MPV_FORMAT_STRING)?;
+        let value = NonNull::new(value)?;
+        // SAFETY: For MPV_FORMAT_STRING libmpv returns an owned NUL-terminated
+        // string. The callback receives bytes only for the duration of this call.
+        let result = read(unsafe { CStr::from_ptr(value.as_ptr()) }.to_bytes());
+        // SAFETY: This string was allocated by mpv_get_property for this caller.
+        unsafe { mpv_free(value.as_ptr().cast()) };
+        Some(result)
+    }
+
+    fn subtitle_track(&self, index: i64) -> Option<SubtitleTrack> {
+        let prefix = format!("track-list/{index}");
+        if !self.string_property(&format!("{prefix}/type"), |value| value == b"sub")? {
+            return None;
+        }
+        if !self.string_property(&format!("{prefix}/codec"), |value| {
+            matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa")
+        })? {
+            return None;
+        }
+        let flag = |field| {
+            self.property::<c_int>(&format!("{prefix}/{field}"), MPV_FORMAT_FLAG)
+                .is_some_and(|value| value != 0)
+        };
+        Some(SubtitleTrack {
+            id: self
+                .int_property(&format!("{prefix}/id"))
+                .filter(|id| *id > 0)?,
+            language: self
+                .string_property(&format!("{prefix}/lang"), subtitle_language)
+                .flatten(),
+            external: flag("external"),
+            selected: flag("selected"),
+        })
+    }
+
     pub(super) fn wakeup(&self) -> &OwnedFd {
         &self.wakeup
     }
@@ -640,6 +807,13 @@ impl Client {
         match event.event_id {
             MPV_EVENT_NONE => Ok(Event::Empty),
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
+            MPV_EVENT_COMMAND_REPLY if event.reply_userdata == ADD_SUBTITLE_REPLY => {
+                Ok(Event::SubtitleAdded(if event.error < 0 {
+                    Err(mpv_error_message(event.error))
+                } else {
+                    Ok(())
+                }))
+            }
             MPV_EVENT_COMMAND_REPLY if event.error < 0 => {
                 Ok(Event::CommandFailed(mpv_error_message(event.error)))
             }
@@ -682,8 +856,21 @@ fn mpv_error_message(error: c_int) -> String {
     }
 }
 
+fn subtitle_language(value: &[u8]) -> Option<String> {
+    if value.is_empty()
+        || value.len() > 15
+        || !value
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    {
+        return None;
+    }
+    std::str::from_utf8(value).ok().map(str::to_owned)
+}
+
 fn property_event(id: u64, property: &EventProperty) -> Event {
     match (id, property.format) {
+        (TRACKS_PROPERTY | SUBTITLE_SELECTION_PROPERTY, _) => Event::SubtitleTracksChanged,
         (DECODER_PROPERTY, MPV_FORMAT_STRING) => {
             // SAFETY: This format supplies a char* to a NUL-terminated string
             // with the enclosing event's lifetime.
@@ -733,12 +920,19 @@ impl Drop for Client {
 
 #[cfg(test)]
 mod decoder_tests {
-    use super::{Decoder, decoder_from_mpv};
+    use super::{Decoder, decoder_from_mpv, subtitle_language};
 
     #[test]
     fn distinguishes_direct_vaapi_from_software_and_other_hardware_modes() {
         assert_eq!(decoder_from_mpv(c"no"), Decoder::Software);
         assert_eq!(decoder_from_mpv(c"vaapi"), Decoder::Vaapi);
         assert_eq!(decoder_from_mpv(c"vaapi-copy"), Decoder::OtherHardware);
+    }
+    #[test]
+    fn subtitle_languages_allow_only_short_ascii_tags() {
+        assert_eq!(subtitle_language(b"pt-BR").as_deref(), Some("pt-BR"));
+        for invalid in [b"".as_slice(), b"en\n", b"en_US", b"0123456789012345"] {
+            assert_eq!(subtitle_language(invalid), None);
+        }
     }
 }

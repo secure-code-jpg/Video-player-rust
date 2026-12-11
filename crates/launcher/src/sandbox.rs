@@ -113,7 +113,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::WorkerFailed(message) => {
-                write!(formatter, "The sandboxed player failed: {message}")
+                write!(formatter, "The sandboxed player failed: {}", message.escape_debug())
             }
         }
     }

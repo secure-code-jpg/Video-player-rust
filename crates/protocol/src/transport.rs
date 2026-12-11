@@ -38,8 +38,10 @@ pub fn send_control(
     message: Message,
     descriptor: Option<BorrowedFd<'_>>,
 ) -> io::Result<()> {
-    if matches!(&message, Message::VideoDescriptor | Message::SubtitleDescriptor)
-        != descriptor.is_some()
+    if matches!(
+        &message,
+        Message::VideoDescriptor | Message::SubtitleDescriptor
+    ) != descriptor.is_some()
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -137,11 +139,16 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
         }
         (Message::SubtitleDescriptor, Some(descriptor)) => {
             validate_media_descriptor(&descriptor)?;
+            if !u64::try_from(fstat(&descriptor)?.st_size)
+                .is_ok_and(|size| size <= crate::MAX_SUBTITLE_BYTES)
+            {
+                return Err(invalid_data("External subtitle exceeds 16 MiB."));
+            }
             Ok(Some(Incoming::Subtitle(descriptor)))
         }
-        (Message::VideoDescriptor | Message::SubtitleDescriptor, None) | (_, Some(_)) => {
-            Err(invalid_data("The control packet and descriptor do not match."))
-        }
+        (Message::VideoDescriptor | Message::SubtitleDescriptor, None) | (_, Some(_)) => Err(
+            invalid_data("The control packet and descriptor do not match."),
+        ),
         (message, None) => Ok(Some(Incoming::Control(message))),
     }
 }
@@ -164,7 +171,7 @@ fn invalid_data(message: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::File, io::Read};
+    use std::{fs::File, io::Read, os::fd::AsRawFd};
 
     use rustix::{
         fs::{MemfdFlags, memfd_create},
@@ -188,6 +195,41 @@ mod tests {
         let mut contents = String::new();
         File::from(descriptor).read_to_string(&mut contents)?;
         assert!(contents.starts_with("[package]"));
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_subtitle_size_limit_without_restricting_videos() -> io::Result<()> {
+        let (launcher, worker) = control_socket_pair()?;
+        let storage = File::from(memfd_create("subtitle-size-test", MemfdFlags::CLOEXEC)?);
+        let read_only = File::open(format!("/proc/self/fd/{}", storage.as_fd().as_raw_fd()))?;
+        storage.set_len(crate::MAX_SUBTITLE_BYTES)?;
+        send_control(
+            &launcher,
+            Message::SubtitleDescriptor,
+            Some(read_only.as_fd()),
+        )?;
+        assert!(matches!(
+            receive_control(&worker, Sender::Launcher)?,
+            Some(Incoming::Subtitle(_))
+        ));
+        storage.set_len(crate::MAX_SUBTITLE_BYTES + 1)?;
+        send_control(
+            &launcher,
+            Message::SubtitleDescriptor,
+            Some(read_only.as_fd()),
+        )?;
+        assert_eq!(
+            receive_control(&worker, Sender::Launcher)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        send_control(&launcher, Message::VideoDescriptor, Some(read_only.as_fd()))?;
+        assert!(matches!(
+            receive_control(&worker, Sender::Launcher)?,
+            Some(Incoming::Video(_))
+        ));
         Ok(())
     }
 

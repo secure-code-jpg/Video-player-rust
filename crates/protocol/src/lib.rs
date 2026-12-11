@@ -96,3 +96,6 @@ mod tests {
         Ok(())
     }
 }
+
+/// Maximum size of a user-selected external subtitle file.
+pub const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;

@@ -27,7 +27,7 @@ use rustix::{
     net::{Shutdown, shutdown},
 };
 
-use crate::mpv::{self, Action, Decoder, Event, WindowContext};
+use crate::mpv::{self, Action, Decoder, Event, SubtitleTrack, WindowContext};
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -38,7 +38,10 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
         let playback_error = RefCell::new(None);
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
-            viewport: egui::ViewportBuilder::default().with_inner_size([800.0, 450.0]),
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([800.0, 450.0])
+                .with_min_inner_size([280.0, 180.0])
+                .with_decorations(true),
             ..Default::default()
         };
         let playback_error_ref = &playback_error;
@@ -75,6 +78,8 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     control: control.as_fd(),
                     responses,
                     selecting: false,
+                    adding_subtitle: false,
+                    subtitles: Vec::new(),
                     status: None,
                     decoder: None,
                     speed: 100,
@@ -104,6 +109,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
 enum PlayerResponse {
     Selection(Option<SelectionError>),
     Video(File),
+    Subtitle(File),
 }
 
 struct CancelListener<'a>(BorrowedFd<'a>);
@@ -148,6 +154,9 @@ fn monitor(
                     PlayerResponse::Selection(Some(error))
                 }
                 Some(Incoming::Video(descriptor)) => PlayerResponse::Video(File::from(descriptor)),
+                Some(Incoming::Subtitle(descriptor)) => {
+                    PlayerResponse::Subtitle(File::from(descriptor))
+                }
                 _ => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -202,6 +211,8 @@ struct PlayerWindow<'a> {
     control: BorrowedFd<'a>,
     responses: Receiver<PlayerResponse>,
     selecting: bool,
+    adding_subtitle: bool,
+    subtitles: Vec<SubtitleTrack>,
     status: Option<String>,
     decoder: Option<Decoder>,
     speed: u16,
@@ -214,16 +225,65 @@ struct PlayerWindow<'a> {
 
 impl PlayerWindow<'_> {
     fn open(&mut self, context: &egui::Context) {
-        if self.selecting || self.playback == PlaybackState::Loading {
+        self.choose(context, Message::RequestOpenVideo);
+    }
+
+    fn choose(&mut self, context: &egui::Context, request: Message) {
+        if self.selecting || self.adding_subtitle || self.playback == PlaybackState::Loading {
             return;
         }
-        match protocol::send_control(self.control, Message::RequestOpenVideo, None) {
+        match protocol::send_control(self.control, request, None) {
             Ok(()) => {
                 self.selecting = true;
                 self.status = None;
             }
             Err(error) => self.fail(context, error),
         }
+    }
+
+    fn subtitle_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Subtitles", |ui| {
+            let mut selection = None;
+            if ui
+                .selectable_label(!self.subtitles.iter().any(|track| track.selected), "Off")
+                .clicked()
+            {
+                selection = Some(None);
+            }
+            egui::ScrollArea::vertical()
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for track in &self.subtitles {
+                        let kind = if track.external { "External" } else { "Track" };
+                        let mut label = format!("{kind} {}", track.id);
+                        if let Some(language) = &track.language {
+                            label.push_str(" · ");
+                            label.push_str(language);
+                        }
+                        if ui.selectable_label(track.selected, label).clicked() {
+                            selection = Some(Some(track.id));
+                        }
+                    }
+                });
+            if let Some(selection) = selection {
+                if let Some(render) = &mut self.render
+                    && let Err(error) = render.select_subtitle(selection)
+                {
+                    self.status = Some(error.to_string());
+                }
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    !self.selecting && !self.adding_subtitle,
+                    egui::Button::new("Open subtitle…"),
+                )
+                .clicked()
+            {
+                self.choose(ui.ctx(), Message::RequestOpenSubtitle);
+                ui.close();
+            }
+        });
     }
 
     fn playback_action(&mut self, action: Action) {
@@ -308,7 +368,7 @@ impl PlayerWindow<'_> {
             .or(self.position)
             .unwrap_or_default()
             .clamp(0.0, duration);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format_time(position));
             let slider = ui.add(egui::Slider::new(&mut position, 0.0..=duration).show_value(false));
             if slider.drag_started() || slider.dragged() {
@@ -328,6 +388,7 @@ impl PlayerWindow<'_> {
         self.controls_hidden = false;
         self.controls_deadline = None;
         self.decoder = None;
+        self.subtitles.clear();
         self.position = None;
         self.duration = None;
         self.scrub = None;
@@ -346,6 +407,16 @@ impl eframe::App for PlayerWindow<'_> {
             match response {
                 PlayerResponse::Selection(error) => {
                     self.status = error.map(|error| error.to_string());
+                }
+                PlayerResponse::Subtitle(file) => {
+                    if self.playback.can_control()
+                        && let Some(render) = &mut self.render
+                    {
+                        match render.add_subtitle(file) {
+                            Ok(()) => self.adding_subtitle = true,
+                            Err(error) => self.status = Some(error.to_string()),
+                        }
+                    }
                 }
                 PlayerResponse::Video(media) => {
                     match self.render.as_mut().map(|render| render.load(media)) {
@@ -366,12 +437,24 @@ impl eframe::App for PlayerWindow<'_> {
             self.fail(context, io::Error::other(error.to_string()));
             return;
         }
+        let mut refresh_subtitles = false;
         while let Some(event) = self.render.as_mut().map(WindowContext::next_event) {
             match event {
                 Ok(Event::Empty) => break,
                 Ok(Event::Other | Event::FileReplaced) => {}
                 Ok(Event::FileLoaded) => {
                     self.playback = PlaybackState::Playing.with_pause(self.paused);
+                    refresh_subtitles = true;
+                }
+                Ok(Event::SubtitleTracksChanged) => refresh_subtitles = true,
+                Ok(Event::SubtitleAdded(result)) => {
+                    self.adding_subtitle = false;
+                    if self.playback.can_control() {
+                        if let Err(error) = result {
+                            self.status = Some(format!("Could not open the subtitle: {error}"));
+                        }
+                        refresh_subtitles = true;
+                    }
                 }
                 Ok(Event::Decoder(decoder)) => self.decoder = decoder,
                 Ok(Event::Position(position)) => self.position = position,
@@ -401,6 +484,12 @@ impl eframe::App for PlayerWindow<'_> {
                 }
             }
         }
+        if refresh_subtitles
+            && self.playback.can_control()
+            && let Some(render) = &self.render
+        {
+            self.subtitles = render.subtitle_tracks();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -425,7 +514,7 @@ impl eframe::App for PlayerWindow<'_> {
                     else {
                         return;
                     };
-                    if let Err(failure) = target.paint(width, height) {
+                    if let Err(failure) = target.paint(painter.gl(), width, height) {
                         let _ = error.set(failure);
                         context.request_repaint();
                     }
@@ -454,6 +543,8 @@ impl eframe::App for PlayerWindow<'_> {
         let auto_hide = self.playback == PlaybackState::Playing
             && !self.controls_hidden
             && !self.selecting
+            && !self.adding_subtitle
+            && !egui::Popup::is_any_open(ui.ctx())
             && self.status.is_none();
         self.controls_deadline =
             controls_deadline(self.controls_deadline, now, auto_hide, input_active);
@@ -481,7 +572,9 @@ impl eframe::App for PlayerWindow<'_> {
             ui.add_space(8.0);
             if ui
                 .add_enabled(
-                    !self.selecting && self.playback != PlaybackState::Loading,
+                    !self.selecting
+                        && !self.adding_subtitle
+                        && self.playback != PlaybackState::Loading,
                     egui::Button::new("Open"),
                 )
                 .clicked()
@@ -522,6 +615,7 @@ impl eframe::App for PlayerWindow<'_> {
                         if ui.button("Fullscreen").clicked() {
                             Self::fullscreen(ui.ctx(), true);
                         }
+                        self.subtitle_menu(ui);
                         ui.label(format!("{}%", self.speed));
                         if let Some(decoder) = self.decoder {
                             ui.label(match decoder {

@@ -20,6 +20,9 @@ player probes the content, so this should display an error.
 | Select the second clip during playback | The same window starts the replacement clip without carrying over the previous timeline. |
 | Let a clip finish | The window stays open, playback controls clear, and Open can select another clip. |
 | Select the text file, then select a supported clip | The window shows a playback error, and selecting the supported clip recovers in the same window. |
+| Open an SRT, ASS or SSA file through Subtitles | The subtitle appears. Off and another track switch without reloading the video. |
+| Try a supported embedded track | Only a track number and any short language tag appear. The subtitle stays synchronized across seeking, pause, speed changes and fullscreen. |
+| Replace a subtitled video | The replacement starts with subtitles off and offers its own tracks. |
 | Shrink the window and test fullscreen | Record any clipped controls, aspect-ratio issues, or timeline problems. Record your display scaling if you see layout issues. |
 
 Report the first failing check, the terminal error if there is one, and whether

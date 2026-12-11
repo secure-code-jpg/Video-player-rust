@@ -135,7 +135,20 @@ impl<'bus> Chooser<'bus> {
                 let uri = uri
                     .downcast_ref::<&str>()
                     .map_err(|_| SelectionError::InvalidSelection)?;
-                open_selection(uri).map(Some)
+                let path = selected_path(uri)?;
+                if matches!(kind, SelectionKind::Subtitle) && !subtitle_path(&path) {
+                    return Err(SelectionError::InvalidSelection);
+                }
+                let descriptor = open_selection(&path)?;
+                if matches!(kind, SelectionKind::Subtitle) {
+                    let size = fstat(&descriptor)
+                        .map_err(|_| SelectionError::FileUnavailable)?
+                        .st_size;
+                    if !u64::try_from(size).is_ok_and(|size| size <= protocol::MAX_SUBTITLE_BYTES) {
+                        return Err(SelectionError::InvalidSelection);
+                    }
+                }
+                Ok(Some(descriptor))
             }
             1 => Ok(None),
             _ => Err(unavailable),
@@ -228,8 +241,17 @@ fn selected_path(uri: &str) -> Result<PathBuf, SelectionError> {
     Ok(path)
 }
 
-fn open_selection(uri: &str) -> Result<OwnedFd, SelectionError> {
-    let path = selected_path(uri)?;
+fn subtitle_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["srt", "ass", "ssa"]
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
+}
+
+fn open_selection(path: &std::path::Path) -> Result<OwnedFd, SelectionError> {
     let unavailable = SelectionError::FileUnavailable;
     // Pin the inode before opening it for I/O so device drivers are never invoked.
     let candidate = open(
@@ -460,11 +482,21 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_suffix_validation_is_case_insensitive_and_restricted() {
+        for name in ["film.srt", "film.Ass", "film.SSA"] {
+            assert!(subtitle_path(Path::new(name)));
+        }
+        for name in ["film", "film.sup", "film.idx", "film.srt.mkv"] {
+            assert!(!subtitle_path(Path::new(name)));
+        }
+    }
+
+    #[test]
     fn opens_only_read_only_regular_descriptors() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let regular = directory.0.join(format!("{} ☃ # %.mkv", "a".repeat(220)));
         fs::write(&regular, b"test video")?;
-        let descriptor = open_selection(file_url(&regular).as_str()).unwrap();
+        let descriptor = open_selection(&regular).unwrap();
         assert!(fcntl_getfd(&descriptor)?.contains(FdFlags::CLOEXEC));
         assert_eq!(fcntl_getfl(&descriptor)? & OFlags::ACCMODE, OFlags::RDONLY);
         let mut content = Vec::new();
@@ -477,13 +509,13 @@ mod tests {
         mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR, 0)?;
         for path in [&directory.0, &link, &fifo, &directory.0.join("missing")] {
             assert_eq!(
-                open_selection(file_url(path).as_str()).unwrap_err(),
+                open_selection(path).unwrap_err(),
                 SelectionError::FileUnavailable,
                 "{path:?}"
             );
         }
         assert_eq!(
-            open_selection("file:///dev/null").unwrap_err(),
+            open_selection(Path::new("/dev/null")).unwrap_err(),
             SelectionError::FileUnavailable,
         );
         let inaccessible = directory.0.join("inaccessible");
@@ -493,7 +525,7 @@ mod tests {
             .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
         {
             assert_eq!(
-                open_selection(file_url(&inaccessible).as_str()).unwrap_err(),
+                open_selection(&inaccessible).unwrap_err(),
                 SelectionError::FileUnavailable,
             );
         }

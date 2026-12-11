@@ -2,7 +2,7 @@
 
 An offline video player for x86-64 Linux, designed for Wayland and Flatpak. The target is local MP4 and MKV playback with embedded and external subtitles, Intel VA-API decoding, and a minimal egui interface.
 
-The trusted launcher uses the desktop FileChooser portal to obtain access to user-selected files and hand read-only descriptors to a restricted worker. The worker requires a Linux kernel with Landlock ABI 3 or later enabled. The playback worker uses libmpv for decoding and OpenGL for rendering. Each video will open in a fresh sandbox.
+The trusted launcher uses the desktop FileChooser portal to obtain access to user-selected files and hand read-only descriptors to a restricted worker. The worker requires a Linux kernel with Landlock ABI 3 or later enabled. The playback worker uses libmpv for decoding and OpenGL for rendering. The same restricted worker can open replacement videos from the chooser.
 
 The project is in initial development. See [TASKS.md](TASKS.md) for the implementation roadmap.
 
@@ -17,6 +17,14 @@ flatpak run io.github.secure_code_jpg.VideoPlayer
 ```
 
 The first build downloads the Freedesktop 26.08 SDK and pinned sources, including Rust, FFmpeg and libmpv. Use an empty output directory when starting a separate build.
+
+## Subtitles
+
+During playback, open **Subtitles** to select an embedded SRT or ASS/SSA track,
+turn subtitles off, or choose a local `.srt`, `.ass`, or `.ssa` file. External files
+must be at most 16 MiB at selection, and up to four can be opened per video.
+Each new video starts with subtitles off. Rendering uses fonts available
+through Fontconfig. Embedded fonts are disabled.
 
 ## Licence
 

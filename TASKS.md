@@ -14,11 +14,11 @@ Execute tasks in order. Verify each task before continuing.
 
 - [x] **T005.** Create `TASKS.md` containing this implementation checklist.
 
-- [ ] **T006.** Create `DEPENDENCIES.md` containing approved libraries, versions, features, licences and upstream URLs.
+- [x] **T006.** Create `DEPENDENCIES.md` containing approved libraries, versions, features, licences and upstream URLs.
 
-- [ ] **T007.** Create `BENCHMARKS.md` for performance measurements.
+- [x] **T007.** Create `BENCHMARKS.md` for performance measurements.
 
-- [ ] **T008.** Create `THREAT_MODEL.md` identifying trusted and untrusted components.
+- [x] **T008.** Create `THREAT_MODEL.md` identifying trusted and untrusted components.
 
 - [x] **T009.** Select a project licence compatible with the chosen MPV and FFmpeg builds.
 
@@ -601,7 +601,7 @@ MP4 shares demuxing infrastructure with other ISO Base Media and QuickTime forma
 
 - [ ] **T157.** Verify direct GPU interoperability before claiming zero-copy playback.
 
-- [ ] **T158.** Implement software decoding fallback with a small user-visible status when hardware decoding is unavailable.
+- [x] **T158.** Implement software decoding fallback with a small user-visible status when hardware decoding is unavailable.
 
 - [ ] **T159.** Benchmark H.264, HEVC, VP9 and AV1 on supported Intel hardware.
 
@@ -657,7 +657,7 @@ GPU-to-CPU frame downloads can significantly increase memory bandwidth and CPU c
 
 - [x] **T166.** Use at most one necessary intermediate video render texture initially.
 
-- [ ] **T167.** Allocate render targets only when their required size changes.
+- [x] **T167.** Allocate render targets only when their required size changes.
 
 - [ ] **T168.** Handle resize, minimisation, HiDPI and fullscreen correctly.
 
@@ -666,6 +666,12 @@ GPU-to-CPU frame downloads can significantly increase memory bandwidth and CPU c
 - [ ] **T170.** Ensure paused and idle playback does not continuously redraw.
 
 - [ ] **T171.** Verify rendering, callback threading and shutdown against the MPV render API requirements.
+
+The player renders into Glow's default framebuffer at its current physical
+size. It allocates no intermediate application render target. Before rendering,
+the callback disables Glow's blend and scissor state and unbinds its program.
+Glow reapplies its paint state after the callback. Installed validation of
+resize, fullscreen, minimisation and shared-context behavior remains open.
 
 ### **Rendering restrictions**
 
@@ -742,7 +748,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [x] **T174.** Connect the button to the trusted launcher's file-selection request.
 
-- [ ] **T175.** Implement the top title bar with supported Wayland window controls.
+- [x] **T175.** Use native window decorations for the title bar and compositor-supported controls.
 
 - [x] **T176.** Implement a compact bottom control overlay.
 
@@ -752,7 +758,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [x] **T179.** Implement the volume and mute controls.
 
-- [ ] **T180.** Implement a subtitle menu.
+- [x] **T180.** Implement a subtitle menu.
 
 - [x] **T181.** Implement the playback speed indicator.
 
@@ -770,7 +776,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [x] **T187.** Implement a typed playback-state model covering empty, loading, playing, paused, ended and error states.
 
-- [ ] **T188.** Implement all playback commands through explicit Rust functions.
+- [x] **T188.** Implement all playback commands through explicit Rust functions.
 
 - [x] **T189.** Implement keyboard shortcuts.
 
@@ -840,17 +846,17 @@ Enable audio pitch correction by default.
 
 ## **Phase 15 — Subtitle implementation**
 
-- [ ] **T193.** Implement selection of supported embedded subtitle tracks.
+- [x] **T193.** Implement selection of supported embedded subtitle tracks.
 
-- [ ] **T194.** Display generic track identifiers and bounded language labels without unnecessary metadata.
+- [x] **T194.** Display generic track identifiers and bounded language labels without unnecessary metadata.
 
-- [ ] **T195.** Implement external subtitle selection through the trusted launcher.
+- [x] **T195.** Implement external subtitle selection through the trusted launcher.
 
-- [ ] **T196.** Transfer external subtitles as read-only descriptors.
+- [x] **T196.** Transfer external subtitles as read-only descriptors.
 
-- [ ] **T197.** Configure MPV and libass to render subtitles using trusted fonts.
+- [x] **T197.** Configure MPV and libass to render subtitles using trusted fonts.
 
-- [ ] **T198.** Implement subtitle disabling and switching without reloading the video.
+- [x] **T198.** Implement subtitle disabling and switching without reloading the video.
 
 - [ ] **T199.** Test subtitles during seeking, pausing, fullscreen and playback-speed changes.
 
@@ -866,7 +872,7 @@ Enable audio pitch correction by default.
 | Remote subtitles | No           | No       |
 | Embedded fonts   | No           | No       |
 
-Use a proposed external subtitle file size limit of 16 MiB. Validate that legitimate subtitle files remain supported.
+The launcher and worker transport enforce a 16 MiB size check on the external descriptor at handoff. The worker retains up to four external subtitle files per video. The menu examines up to 64 stream entries, exposes subtitle IDs and short language tags, and resets on each new video. Installed playback verification remains open.
 
 Do not attempt to sanitise subtitle formats with custom parsers. Treat all subtitle content as untrusted and parse it only inside the restricted player.
 

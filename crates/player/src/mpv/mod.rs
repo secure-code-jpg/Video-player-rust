@@ -2,7 +2,7 @@
 
 mod ffi;
 
-pub(crate) use ffi::{Action, Decoder, Event, GlResolver, WindowContext};
+pub(crate) use ffi::{Action, Decoder, Event, GlResolver, SubtitleTrack, WindowContext};
 
 use std::{ffi::c_void, io, ptr::NonNull};
 
@@ -17,13 +17,24 @@ pub(crate) fn open_window_context(
         (c"autoload-files", c"no"),
         (c"access-references", c"no"),
         (c"embeddedfonts", c"no"),
+        (c"sub-font-provider", c"fontconfig"),
+        (c"sub-fonts-dir", c"/app/share/video-player/subtitle-fonts"),
+        (c"sid", c"no"),
+        (c"secondary-sid", c"no"),
+        (c"sub-auto", c"no"),
+        (c"sub-demuxer", c"lavf"),
         (c"audio-pitch-correction", c"yes"),
         (c"input-default-bindings", c"no"),
         (c"input-vo-keyboard", c"no"),
         (c"save-position-on-quit", c"no"),
         (c"cache-on-disk", c"no"),
+        (c"demuxer-max-bytes", c"32MiB"),
+        (c"demuxer-max-back-bytes", c"8MiB"),
         (c"demuxer", c"lavf"),
-        (c"demuxer-lavf-o", c"format_whitelist=[mov,matroska]"),
+        (
+            c"demuxer-lavf-o",
+            c"format_whitelist=[mov,matroska,ass,srt]",
+        ),
         (c"vd", c"hevc,libdav1d,av1"),
         (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
         (c"vo", c"libmpv"),
