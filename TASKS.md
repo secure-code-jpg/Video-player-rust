@@ -768,7 +768,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 ## **Phase 14 — Playback controls**
 
-- [ ] **T187.** Implement a typed playback-state model covering empty, loading, playing, paused, ended and error states.
+- [x] **T187.** Implement a typed playback-state model covering empty, loading, playing, paused, ended and error states.
 
 - [ ] **T188.** Implement all playback commands through explicit Rust functions.
 
@@ -778,7 +778,7 @@ Do not implement thumbnail seeking previews like Cine's screenshot. Those introd
 
 - [x] **T191.** Implement seek-request coalescing to avoid sending excessive commands while dragging the timeline.
 
-- [ ] **T192.** Implement end-of-file handling and reset the player to an appropriate idle state.
+- [x] **T192.** Implement end-of-file handling and reset the player to an appropriate idle state.
 
 ### **Keyboard shortcuts**
 

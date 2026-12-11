@@ -11,6 +11,7 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use eframe::{
@@ -27,6 +28,8 @@ use rustix::{
 };
 
 use crate::mpv::{self, Action, Event, WindowContext};
+
+const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
     thread::scope(|scope| {
@@ -68,6 +71,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     playback: PlaybackState::Empty,
                     paused: false,
                     controls_hidden: false,
+                    controls_deadline: None,
                     control: control.as_fd(),
                     responses,
                     selecting: false,
@@ -194,6 +198,7 @@ struct PlayerWindow<'a> {
     playback: PlaybackState,
     paused: bool,
     controls_hidden: bool,
+    controls_deadline: Option<Instant>,
     control: BorrowedFd<'a>,
     responses: Receiver<PlayerResponse>,
     selecting: bool,
@@ -243,7 +248,7 @@ impl PlayerWindow<'_> {
         context.send_viewport_cmd(egui::ViewportCommand::Fullscreen(toggle && !fullscreen));
     }
 
-    fn keyboard(&mut self, context: &egui::Context) {
+    fn keyboard(&mut self, context: &egui::Context, automatically_hidden: bool) {
         if context.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::O)) {
             self.open(context);
         }
@@ -268,7 +273,7 @@ impl PlayerWindow<'_> {
             }
             pressed
         }) {
-            self.controls_hidden = !self.controls_hidden;
+            self.controls_hidden = !(self.controls_hidden || automatically_hidden);
             self.scrub = None;
         }
         for (key, action) in [
@@ -321,6 +326,7 @@ impl PlayerWindow<'_> {
     fn reset_playback(&mut self, playback: PlaybackState) {
         self.playback = playback;
         self.controls_hidden = false;
+        self.controls_deadline = None;
         self.software_decoding = false;
         self.position = None;
         self.duration = None;
@@ -427,8 +433,45 @@ impl eframe::App for PlayerWindow<'_> {
             });
         }
 
-        self.keyboard(ui.ctx());
-        if self.playback.can_control() && self.controls_hidden {
+        let now = Instant::now();
+        let input_active = ui.input(|input| {
+            input.pointer.any_down()
+                || input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerMoved(_)
+                            | egui::Event::PointerButton { .. }
+                            | egui::Event::MouseWheel { .. }
+                            | egui::Event::Key { pressed: true, .. }
+                    )
+                })
+        });
+        let automatically_hidden = self
+            .controls_deadline
+            .is_some_and(|deadline| now >= deadline);
+        self.keyboard(ui.ctx(), automatically_hidden);
+
+        let auto_hide = self.playback == PlaybackState::Playing
+            && !self.controls_hidden
+            && !self.selecting
+            && self.status.is_none();
+        self.controls_deadline =
+            controls_deadline(self.controls_deadline, now, auto_hide, input_active);
+        let automatically_hidden = self
+            .controls_deadline
+            .is_some_and(|deadline| now >= deadline);
+        if let Some(remaining) = self
+            .controls_deadline
+            .and_then(|deadline| deadline.checked_duration_since(now))
+            && !remaining.is_zero()
+        {
+            ui.ctx().request_repaint_after(remaining);
+        }
+        if self.playback.can_control()
+            && (self.controls_hidden || automatically_hidden)
+            && !self.selecting
+            && self.status.is_none()
+        {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             return;
         }
@@ -512,6 +555,19 @@ fn is_hide_controls_press(event: &egui::Event) -> bool {
     )
 }
 
+fn controls_deadline(
+    previous: Option<Instant>,
+    now: Instant,
+    auto_hide: bool,
+    input_active: bool,
+) -> Option<Instant> {
+    match (auto_hide, input_active, previous) {
+        (false, _, _) => None,
+        (true, false, Some(deadline)) => Some(deadline),
+        (true, _, _) => Some(now + CONTROLS_TIMEOUT),
+    }
+}
+
 fn format_time(seconds: f64) -> String {
     let seconds = seconds as u64;
     let hours = seconds / 3600;
@@ -527,6 +583,20 @@ fn format_time(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controls_timeout_is_retained_across_frames_and_restarts_on_input() {
+        let start = Instant::now();
+        let deadline = controls_deadline(None, start, true, false);
+        let later = start + CONTROLS_TIMEOUT;
+        assert_eq!(deadline, Some(later));
+        assert_eq!(controls_deadline(deadline, later, true, false), deadline);
+        assert_eq!(
+            controls_deadline(deadline, later, true, true),
+            Some(later + CONTROLS_TIMEOUT),
+        );
+        assert_eq!(controls_deadline(deadline, later, false, false), None);
+    }
 
     #[test]
     fn hide_controls_shortcut_accepts_only_initial_unmodified_h_press() {
@@ -551,7 +621,8 @@ mod tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackState, format_time};
+    use super::{CONTROLS_TIMEOUT, PlaybackState, controls_deadline, format_time};
+    use std::time::Instant;
 
     #[test]
     fn idle_and_loading_states_ignore_pause_notifications() {

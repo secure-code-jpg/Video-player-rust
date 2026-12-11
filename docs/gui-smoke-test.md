@@ -15,6 +15,7 @@ player probes the content, so this should display an error.
 | Start the app, open the chooser, then cancel | The same window stays open and Open is usable. |
 | Select the short clip | Playback starts and the timeline shows the selected clip's duration. A loading label may be visible briefly. |
 | Pause, drag the timeline, and resume | The pause button changes to Play, the drag seeks, and playback resumes from the new position. |
+| During playback, leave the mouse and keyboard alone for three seconds, then move the pointer | The controls and cursor hide after three seconds and return on movement. Pausing with Space reveals the controls. |
 | Press H, then Escape | H hides the controls and cursor. Escape restores the controls and exits fullscreen if active. |
 | Select the second clip during playback | The same window starts the replacement clip without carrying over the previous timeline. |
 | Let a clip finish | The window stays open, playback controls clear, and Open can select another clip. |
@@ -23,3 +24,11 @@ player probes the content, so this should display an error.
 
 Report the first failing check, the terminal error if there is one, and whether
 the window is still open.
+
+
+## Secureblue results
+
+On the build from commit `e30235c`, the original 1080p HEVC Main 10 clip
+played successfully. Natural end-of-file left the window open for another clip.
+An invalid MP4 displayed an error, and opening a supported clip recovered in
+the same window. The automatic overlay timeout still needs a host check.
