@@ -27,8 +27,10 @@ A matched baseline, measured resource retention across repeated replacements,
 and dropped-frame measurements remain pending.
 
 The Secureblue test clip identified by `ffprobe` is AV1 Main at 3840×2160
-and 30 fps. This identifies the input for the 4K run. Decoder selection,
-frame drops, and resource samples for this clip are pending.
+and 30 fps. The maintainer confirmed playback, seeking and replacing the
+video in the same window on the rebuilt Flatpak with the worker data limit.
+Decoder selection, frame-drop counts and resource samples for this clip are
+pending.
 
 ## Demux buffer budget
 

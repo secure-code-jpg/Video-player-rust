@@ -900,7 +900,7 @@ are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 - [ ] **T208.** Test malicious external references, embedded fonts, attachments, playlists, scripts and attempts to modify source files.
 
-- [ ] **T209.** Test denial-of-service conditions, excessive dimensions, large track counts, memory pressure, worker crashes and stalled playback. The worker now applies a 2 GiB Linux data limit at startup. Installed 4K hardware and software playback checks are pending.
+- [ ] **T209.** Test denial-of-service conditions, excessive dimensions, large track counts, memory pressure, worker crashes and stalled playback. The worker applies a 2 GiB Linux data limit at startup. The maintainer confirmed a 4K AV1 smoke test with the limit active. Separate hardware and software measurements remain pending.
 
 - [ ] **T210.** Audit every unsafe Rust block, FFI declaration, callback and descriptor ownership transition.
 

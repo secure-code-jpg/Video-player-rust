@@ -6,9 +6,13 @@ use std::{
     fs::File,
     future::{Future, poll_fn},
     io,
-    os::fd::{AsFd, OwnedFd},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::process::ExitStatusExt,
+    },
     path::Path,
     pin::{Pin, pin},
+    process::ExitStatus,
     task::Poll,
     time::Duration,
 };
@@ -72,7 +76,7 @@ pub(crate) enum Error {
     ShutdownTimedOut,
     MissingReady,
     PortalDisconnected,
-    PlayerExited(u32),
+    PlayerExited(ExitStatus),
     WorkerFailed(String),
 }
 
@@ -104,10 +108,11 @@ impl fmt::Display for Error {
                 formatter.write_str("The Flatpak Spawn portal disconnected.")
             }
             Self::PlayerExited(status) => {
-                write!(
-                    formatter,
-                    "The sandboxed player failed with wait status {status}."
-                )
+                if let Some(code) = status.code() {
+                    write!(formatter, "The sandboxed player exited with code {code}.")
+                } else {
+                    write!(formatter, "The sandboxed player failed with {status}.")
+                }
             }
             Self::WorkerFailed(message) => {
                 write!(
@@ -389,7 +394,7 @@ fn exit_result(status: u32) -> Result<(), Error> {
     if status == 0 {
         Ok(())
     } else {
-        Err(Error::PlayerExited(status))
+        Err(Error::PlayerExited(ExitStatus::from_raw(status as i32)))
     }
 }
 
@@ -419,6 +424,19 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn reports_worker_exit_codes_and_signal_names() {
+        assert!(exit_result(0).is_ok());
+        assert_eq!(
+            exit_result(1 << 8).unwrap_err().to_string(),
+            "The sandboxed player exited with code 1."
+        );
+        assert_eq!(
+            exit_result(SIGKILL).unwrap_err().to_string(),
+            "The sandboxed player failed with signal: 9 (SIGKILL)."
+        );
+    }
 
     struct TestSpawn;
 
