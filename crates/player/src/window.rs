@@ -64,8 +64,9 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                 };
                 let resolver = creation
                     .get_proc_address
-                    .as_deref()
+                    .as_ref()
                     .filter(|_| creation.gl.is_some())
+                    .cloned()
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
                 let render = mpv::open_window_context(display.display, resolver)?;
 

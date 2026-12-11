@@ -46,6 +46,7 @@
             "buildsystem": "meson",
             "config-opts": [
                 "--wrap-mode=nodownload",
+                "--libdir=lib",
                 "-Dauto_features=disabled",
                 "-Dopengl=enabled",
                 "-Dgl-proc-addr=disabled",
@@ -146,7 +147,8 @@
             "name": "libdisplay-info",
             "buildsystem": "meson",
             "config-opts": [
-                "--wrap-mode=nodownload"
+                "--wrap-mode=nodownload",
+                "--libdir=lib"
             ],
             "cleanup": [
                 "/bin/di-edid-decode"
@@ -167,6 +169,7 @@
             "buildsystem": "meson",
             "config-opts": [
                 "--wrap-mode=nodownload",
+                "--libdir=lib",
                 "-Dauto_features=disabled",
                 "-Dcplayer=false",
                 "-Dlibmpv=true",

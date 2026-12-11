@@ -380,7 +380,7 @@ unsafe extern "C" fn notify<const CLIENT_EVENTS: bool>(data: *mut c_void) {
 }
 
 pub(crate) struct WindowContext {
-    target: Arc<RenderTarget>,
+    target: ManuallyDrop<Arc<RenderTarget>>,
     client: ManuallyDrop<Client>,
     video: ManuallyDrop<VideoDescriptors>,
     properties_observed: bool,
@@ -392,6 +392,7 @@ pub(crate) struct WindowContext {
 pub(crate) struct RenderTarget {
     renderer: AtomicPtr<RenderHandle>,
     idle_cleanup_pending: AtomicBool,
+    gl_resolver: Arc<GlResolver>,
     egl: usize,
     owner: ThreadId,
 }
@@ -489,10 +490,10 @@ impl RenderTarget {
 }
 
 unsafe extern "C" fn resolve_gl(context: *mut c_void, name: *const c_char) -> *mut c_void {
-    // SAFETY: Creation passes the address of a live resolver reference. The
-    // pinned renderer calls it synchronously with NUL-terminated GL symbols.
-    let (resolve, name) = unsafe { (*context.cast::<&GlResolver>(), CStr::from_ptr(name)) };
-    match catch_unwind(std::panic::AssertUnwindSafe(|| resolve(name))) {
+    // SAFETY: The render target's Arc remains live through creation and
+    // teardown. libmpv passes a NUL-terminated GL symbol name for this call.
+    let (target, name) = unsafe { (&*context.cast::<RenderTarget>(), CStr::from_ptr(name)) };
+    match catch_unwind(std::panic::AssertUnwindSafe(|| (target.gl_resolver)(name))) {
         Ok(address) => address.cast_mut(),
         Err(payload) => {
             std::mem::forget(payload);
@@ -505,14 +506,21 @@ impl WindowContext {
     pub(super) fn new(
         client: Client,
         display: NonNull<c_void>,
-        resolve: &GlResolver,
+        resolve: Arc<GlResolver>,
     ) -> io::Result<Self> {
         // SAFETY: EGL returns the current context for this thread, or null.
         let egl = NonNull::new(unsafe { eglGetCurrentContext() })
             .ok_or_else(|| io::Error::other("The Wayland EGL context is not current."))?;
+        let target = Arc::new(RenderTarget {
+            renderer: AtomicPtr::new(ptr::null_mut()),
+            idle_cleanup_pending: AtomicBool::new(false),
+            gl_resolver: resolve,
+            egl: egl.as_ptr().addr(),
+            owner: thread::current().id(),
+        });
         let mut init = OpenGlInit {
             get_proc_address: resolve_gl,
-            context: ptr::from_ref(&resolve).cast_mut().cast(),
+            context: Arc::as_ptr(&target).cast_mut().cast(),
         };
         let mut params = [
             RenderParam {
@@ -535,7 +543,7 @@ impl WindowContext {
         let mut renderer = ptr::null_mut();
         // SAFETY: Eframe calls creation with its GL context current and owns
         // the Wayland display for the app lifetime. The parameter array ends
-        // with a sentinel and the loader only uses the resolver during creation.
+        // with a sentinel. The callback stays at the same address after creation.
         let result = unsafe {
             mpv_render_context_create(&mut renderer, client.handle.as_ptr(), params.as_mut_ptr())
         };
@@ -546,6 +554,7 @@ impl WindowContext {
         }
         let renderer = NonNull::new(renderer)
             .ok_or_else(|| io::Error::other("libmpv returned no OpenGL context."))?;
+        target.renderer.store(renderer.as_ptr(), Ordering::Relaxed);
         // SAFETY: The callback points to the client's stable, live eventfd and
         // is cleared before the client is destroyed.
         unsafe {
@@ -556,12 +565,7 @@ impl WindowContext {
             );
         }
         Ok(Self {
-            target: Arc::new(RenderTarget {
-                renderer: AtomicPtr::new(renderer.as_ptr()),
-                idle_cleanup_pending: AtomicBool::new(false),
-                egl: egl.as_ptr().addr(),
-                owner: thread::current().id(),
-            }),
+            target: ManuallyDrop::new(target),
             client: ManuallyDrop::new(client),
             video: ManuallyDrop::new(VideoDescriptors::default()),
             properties_observed: false,
@@ -775,7 +779,7 @@ impl WindowContext {
     }
 
     pub(crate) fn target(&self) -> Arc<RenderTarget> {
-        self.target.clone()
+        Arc::clone(&self.target)
     }
 
     pub(crate) fn replacing_video(&self) -> bool {
@@ -820,6 +824,7 @@ impl Drop for WindowContext {
         // borrowed descriptors after mpv_terminate_destroy stops and joins the core.
         unsafe {
             ManuallyDrop::drop(&mut self.client);
+            ManuallyDrop::drop(&mut self.target);
             ManuallyDrop::drop(&mut self.video);
             ManuallyDrop::drop(&mut self.subtitles);
             ManuallyDrop::drop(&mut self.audio);

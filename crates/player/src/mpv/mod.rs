@@ -11,13 +11,14 @@ use std::{
     ffi::{CStr, c_void},
     io,
     ptr::NonNull,
+    sync::Arc,
 };
 
 const AUDIO_DECODERS: &CStr = c"aac,mp3,mp3float,opus,flac,ac3";
 
 pub(crate) fn open_window_context(
     display: NonNull<c_void>,
-    resolve: &GlResolver,
+    resolve: Arc<GlResolver>,
 ) -> io::Result<WindowContext> {
     let mut client = ffi::Client::create()?;
     // The packaged build excludes scripts, OSC and yt-dlp at compile time.
