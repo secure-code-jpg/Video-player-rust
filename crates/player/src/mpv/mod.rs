@@ -7,7 +7,13 @@ pub(crate) use ffi::{
     WindowContext,
 };
 
-use std::{ffi::c_void, io, ptr::NonNull};
+use std::{
+    ffi::{CStr, c_void},
+    io,
+    ptr::NonNull,
+};
+
+const AUDIO_DECODERS: &CStr = c"aac,mp3,mp3float,opus,flac,ac3";
 
 pub(crate) fn open_window_context(
     display: NonNull<c_void>,
@@ -40,7 +46,7 @@ pub(crate) fn open_window_context(
             c"format_whitelist=[mov,matroska,ass,srt]",
         ),
         (c"vd", c"h264,hevc,libdav1d,av1"),
-        (c"ad", c"aac,mp3,mp3float,opus,flac,ac3"),
+        (c"ad", AUDIO_DECODERS),
         (c"vo", c"libmpv"),
         // A bilinear chroma sample avoids libmpv's full-resolution chroma pass.
         (c"cscale", c"bilinear"),

@@ -314,7 +314,7 @@ impl PlayerWindow<'_> {
                 .audio_tracks
                 .get_or_insert_with(|| render.tracks(TrackKind::Audio));
             if tracks.is_empty() {
-                ui.label("No audio tracks");
+                ui.label("No supported audio tracks");
             }
             if let Some(track) = track_list(ui, tracks)
                 && !self.loading_video

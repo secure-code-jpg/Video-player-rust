@@ -608,8 +608,6 @@ impl WindowContext {
         }
         if !self.properties_observed {
             for (id, name, format) in [
-                (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
-                (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
                 (PAUSE_PROPERTY, c"pause", MPV_FORMAT_FLAG),
                 (AUDIO_SELECTION_PROPERTY, c"aid", MPV_FORMAT_NONE),
                 (TRACKS_PROPERTY, c"track-list", MPV_FORMAT_NONE),
@@ -634,14 +632,7 @@ impl WindowContext {
             self.client
                 .observe(POSITION_PROPERTY, c"time-pos", MPV_FORMAT_DOUBLE)?;
         } else {
-            // SAFETY: This client owns the live handle and registered this ID.
-            let result =
-                unsafe { mpv_unobserve_property(self.client.handle.as_ptr(), POSITION_PROPERTY) };
-            if result < 0 {
-                return Err(io::Error::other(format!(
-                    "Could not stop observing playback position ({result})."
-                )));
-            }
+            self.client.unobserve(POSITION_PROPERTY)?;
         }
         self.position_observed = enabled;
         Ok(())
@@ -710,6 +701,21 @@ impl WindowContext {
         let event = self.client.next_event()?;
         match &event {
             Event::VideoLoadReply(result) => self.video.complete_load(result.is_ok())?,
+            Event::FileLoaded => {
+                // The UI clears these values per file. A replacement can have
+                // the same duration or decoder, so request fresh observations.
+                for (id, name, format) in [
+                    (DECODER_PROPERTY, c"hwdec-current", MPV_FORMAT_STRING),
+                    (DURATION_PROPERTY, c"duration", MPV_FORMAT_DOUBLE),
+                ] {
+                    self.client.unobserve(id)?;
+                    self.client.observe(id, name, format)?;
+                }
+                if self.position_observed {
+                    self.observe_position(false)?;
+                    self.observe_position(true)?;
+                }
+            }
             Event::SubtitleAdded(result) => {
                 if let Some(file) = self.subtitles.pending.take()
                     && result.is_ok()
@@ -880,6 +886,18 @@ impl Client {
         Ok(())
     }
 
+    fn unobserve(&self, id: u64) -> io::Result<()> {
+        // SAFETY: The initialized client owns the live handle. An unknown
+        // observation ID simply removes zero observations.
+        let result = unsafe { mpv_unobserve_property(self.handle.as_ptr(), id) };
+        if result < 0 {
+            return Err(io::Error::other(format!(
+                "Could not remove playback property observation {id} ({result})."
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
         let args = [
             c"loadfile".as_ptr(),
@@ -955,11 +973,13 @@ impl Client {
         if !self.string_property(&format!("{prefix}/type"), |value| value == stream_type)? {
             return None;
         }
-        if matches!(kind, TrackKind::Subtitle)
-            && !self.string_property(&format!("{prefix}/codec"), |value| {
-                matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa")
-            })?
-        {
+        if !self.string_property(&format!("{prefix}/codec"), |value| match kind {
+            TrackKind::Audio => super::AUDIO_DECODERS
+                .to_bytes()
+                .split(|byte| *byte == b',')
+                .any(|codec| codec == value),
+            TrackKind::Subtitle => matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa"),
+        })? {
             return None;
         }
         Some(MediaTrack {
@@ -967,7 +987,7 @@ impl Client {
                 .int_property(&format!("{prefix}/id"))
                 .filter(|id| *id > 0)?,
             language: self
-                .string_property(&format!("{prefix}/lang"), subtitle_language)
+                .string_property(&format!("{prefix}/lang"), track_language)
                 .flatten(),
             external: self.flag_property(&format!("{prefix}/external")),
             selected: self.flag_property(&format!("{prefix}/selected")),
@@ -1012,7 +1032,9 @@ impl Client {
                 // SAFETY: This event ID carries a property with the same lifetime as the event.
                 let property = unsafe { event.data.cast::<EventProperty>().as_ref() };
                 Ok(property.map_or(Event::Other, |property| {
-                    property_event(event.reply_userdata, property)
+                    // SAFETY: libmpv keeps the property payload and any
+                    // referenced string alive until the next event call.
+                    unsafe { property_event(event.reply_userdata, property) }
                 }))
             }
             MPV_EVENT_FILE_LOADED => Ok(Event::FileLoaded),
@@ -1047,7 +1069,7 @@ fn mpv_error_message(error: c_int) -> String {
     }
 }
 
-fn subtitle_language(value: &[u8]) -> Option<String> {
+fn track_language(value: &[u8]) -> Option<String> {
     if value.is_empty()
         || value.len() > 15
         || !value
@@ -1059,7 +1081,8 @@ fn subtitle_language(value: &[u8]) -> Option<String> {
     std::str::from_utf8(value).ok().map(str::to_owned)
 }
 
-fn property_event(id: u64, property: &EventProperty) -> Event {
+/// A non-null payload and any referenced string must be live and match the format.
+unsafe fn property_event(id: u64, property: &EventProperty) -> Event {
     match (id, property.format) {
         (TRACKS_PROPERTY | SUBTITLE_SELECTION_PROPERTY | AUDIO_SELECTION_PROPERTY, _) => {
             Event::TracksChanged
@@ -1077,11 +1100,15 @@ fn property_event(id: u64, property: &EventProperty) -> Event {
             Event::Decoder(value.map(decoder_from_mpv))
         }
         (DECODER_PROPERTY, _) => Event::Decoder(None),
-        (SUBTITLE_DELAY_PROPERTY, _) => property_double(property).map_or(Event::Other, |seconds| {
-            Event::SubtitleDelay((seconds * 1000.0).round() as i32)
-        }),
+        (SUBTITLE_DELAY_PROPERTY, _) => {
+            // SAFETY: The payload meets the checked format's contract.
+            unsafe { property_double(property) }.map_or(Event::Other, |seconds| {
+                Event::SubtitleDelay((seconds * 1000.0).round() as i32)
+            })
+        }
         (POSITION_PROPERTY | DURATION_PROPERTY, _) => {
-            let seconds = property_double(property).filter(|seconds| *seconds >= 0.0);
+            // SAFETY: The payload meets the checked format's contract.
+            let seconds = unsafe { property_double(property) }.filter(|seconds| *seconds >= 0.0);
             if id == POSITION_PROPERTY {
                 Event::Position(seconds)
             } else {
@@ -1097,7 +1124,8 @@ fn property_event(id: u64, property: &EventProperty) -> Event {
     }
 }
 
-fn property_double(property: &EventProperty) -> Option<f64> {
+/// A non-null MPV_FORMAT_DOUBLE payload must point to a live, aligned double.
+unsafe fn property_double(property: &EventProperty) -> Option<f64> {
     if property.format != MPV_FORMAT_DOUBLE {
         return None;
     }
@@ -1120,7 +1148,7 @@ impl Drop for Client {
 mod tests {
     use super::{
         Decoder, Event, EventProperty, MPV_FORMAT_DOUBLE, PendingVideo, SUBTITLE_DELAY_PROPERTY,
-        VideoDescriptors, Wakeup, decoder_from_mpv, property_event, subtitle_language,
+        VideoDescriptors, Wakeup, decoder_from_mpv, property_event, track_language,
     };
     use std::{fs::File, io, os::fd::AsRawFd, ptr};
 
@@ -1132,8 +1160,10 @@ mod tests {
                 format: MPV_FORMAT_DOUBLE,
                 data: ptr::from_mut(&mut seconds).cast(),
             };
+            // SAFETY: The payload points to the live f64 declared above.
+            let event = unsafe { property_event(SUBTITLE_DELAY_PROPERTY, &property) };
             assert!(matches!(
-                property_event(SUBTITLE_DELAY_PROPERTY, &property),
+                event,
                 Event::SubtitleDelay(delay) if delay == expected
             ));
         }
@@ -1206,10 +1236,10 @@ mod tests {
         assert_eq!(decoder_from_mpv(c"vaapi-copy"), Decoder::OtherHardware);
     }
     #[test]
-    fn subtitle_languages_allow_only_short_ascii_tags() {
-        assert_eq!(subtitle_language(b"pt-BR").as_deref(), Some("pt-BR"));
+    fn track_languages_allow_only_short_ascii_tags() {
+        assert_eq!(track_language(b"pt-BR").as_deref(), Some("pt-BR"));
         for invalid in [b"".as_slice(), b"en\n", b"en_US", b"0123456789012345"] {
-            assert_eq!(subtitle_language(invalid), None);
+            assert_eq!(track_language(invalid), None);
         }
     }
 }
