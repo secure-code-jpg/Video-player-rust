@@ -1,6 +1,6 @@
 # Performance measurements
 
-No measurements have been recorded.
+End-to-end playback measurements are pending.
 
 Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and codec, playback settings, and run length for each result. Use standalone mpv with comparable settings as the baseline.
 
@@ -8,6 +8,7 @@ Record the commit, Flatpak runtime, Intel GPU and driver, host, media format and
 | --- | --- | --- | --- | --- |
 | Startup | Time to first window | Pending | Pending | |
 | Local playback | CPU, RSS, GPU use, dropped frames | Pending | Pending | |
+| 8K UHD playback at 30 and 60 fps | A/V sync, dropped frames, decoder, CPU, RSS, GPU use | Pending | Pending | HEVC Main 10 and AV1 Main, native Wayland |
 | Open and close 100 videos | Descriptor, process and memory growth | Pending | Pending | |
 | Eight-hour playback | Resource growth and playback stability | Pending | Pending | |
 
@@ -16,7 +17,12 @@ Record raw measurements or their source and distinguish hardware and software de
 
 ## Phase 11 host validation
 
-The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability, plus read/write access checks for `/dev/dri/renderD128` from inside the installed Flatpak sandbox, were verified. See [Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md). This is environment evidence, not a measured playback benchmark; no CPU, RSS, GPU-engine, dropped-frame or decoder-selection measurements were supplied.
+The Intel Meteor Lake host's VA-API driver and Flatpak runtime availability,
+plus read and write access to `/dev/dri/renderD128` in the installed app
+sandbox, were verified. Preliminary Intel engine samples are recorded in
+[Phase 11 hardware validation](docs/phase-11-intel-hardware-validation.md).
+A matched playback comparison with decoder selection, resource samples and
+frame drops remains pending.
 
 ## Demux buffer budget
 
@@ -31,3 +37,41 @@ video, decoder mode, window dimensions, and playback interval. Record worker
 RSS while idle, after 60 seconds of playback, after repeated forward and
 backward seeks, and after returning to idle. A Linux host can sample the
 worker with `ps -C player -o pid,rss,nlwp,%cpu,comm`; RSS is shown in KiB.
+
+## Playback and renderer baseline
+
+Use the same runtime, desktop, driver and clip at baseline commit `0a47657`
+and the audit build. Record the input codec, bit depth, frame rate, bitrate,
+and dimensions. Keep output dimensions and display refresh fixed across the
+comparison. Separate 7680×4320 input downscaled to a smaller window from
+native 8K output. Record the selected decoder and Intel Video and Render/3D
+metrics alongside the process samples.
+
+The Python 3.10+ host sampler streams CPU, RSS, thread and descriptor counts for one
+worker PID. CPU is expressed as a percentage of one logical core. Optional
+PSS apportions shared pages and requires access to `smaps_rollup`. For a
+frame-pacing run, leave PSS off to avoid page-walk overhead.
+
+```sh
+ps -C player -o pid,comm
+python3 tools/sample-playback.py PLAYER_PID --interval 5 --samples 12 > playback.csv
+python3 tools/sample-playback.py PLAYER_PID --interval 10 --samples 2880 > eight-hour.csv
+```
+
+Include idle, steady playback, seek, pause, resize and end-of-file intervals.
+Measure repeated replacements in one window and repeated worker exits
+separately. After the last clip, compare RSS, device memory and open descriptors
+with their idle baselines. Record frame drops and GPU activity alongside the
+process samples.
+
+An unpadded 8K UHD P010 frame occupies about 95 MiB before surface alignment
+or driver metadata. Hardware decoder reference surfaces and OpenGL resources
+are separate from the demux buffer limits. This is why the current implementation
+keeps libmpv's automatic hardware surface sizing and compositor frame pacing.
+8K throughput depends on the codec profile, driver, GPU and output mode.
+
+The audit build uses bilinear chroma sampling. In libmpv 0.42's OpenGL
+renderer, this avoids the separate full-resolution chroma upscaling pass for
+subsampled sources. The trade-off is softer reconstruction around fine color
+edges. Luma scaling, HDR tone mapping and frame-drop policy use the existing
+settings. Record image quality and Render/3D engine use in the same comparison.

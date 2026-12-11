@@ -9,7 +9,7 @@ Release requires tests of the installed Flatpak, including descriptor write isol
 ## Resource ownership
 
 - The launcher owns the read-only file and control descriptors it opens. Forwarding gives the worker its own descriptors. The launcher closes its copies once forwarding succeeds or when startup fails.
-- The worker owns each received descriptor and gives libmpv an internally generated `fd://` URI. It keeps the descriptor open until libmpv has finished with the source. External subtitle descriptors stay open through the asynchronous command reply and, if accepted, through playback of that video.
+- The worker owns each received descriptor and gives libmpv an internally generated `fd://` URI. Video and subtitle descriptors stay open through the asynchronous command reply and, if accepted, until libmpv has finished with the source. A video replacement retains the previous descriptor until libmpv reports the end of that file.
 - The player owns the libmpv client and render context. Disable callbacks and free the render context on the rendering thread before destroying the client.
 - Create and destroy OpenGL resources on the rendering thread with the appropriate context current. The worker process owns all playback and rendering resources for its window.
 
@@ -29,3 +29,16 @@ and malformed subtitle payloads remain part of the installed release security
 checks. Demux buffer settings bound packet queues approximately. They do not
 limit total worker RSS, decoded surfaces, fonts, or all allocations in native
 libraries.
+
+The launcher waits for startup over a nonblocking socket and bounds the
+number of duplicate requests it discards during a single chooser operation.
+The worker treats a full response channel or a lost native event sequence as
+a failure. This prevents continuing with ambiguous descriptor ownership.
+
+The libmpv callbacks share a nonblocking event counter. Callback removal is
+synchronized by libmpv and happens before releasing the callback data. GL
+calls require the original context and thread. The idle transition applies
+libmpv's pending teardown through its skip-rendering mode, which releases
+video resources without presenting another frame. The renderer is destroyed
+before the core, and the core is joined before dropping descriptors still
+referenced by it.

@@ -10,6 +10,16 @@
         "--device=dri",
         "--require-version=1.18.6"
     ],
+    "cleanup": [
+        "/include",
+        "/lib/cmake",
+        "/lib/pkgconfig",
+        "/share/aclocal",
+        "/share/man",
+        "/share/pkgconfig",
+        "*.a",
+        "*.la"
+    ],
     "modules": [
         {
             "name": "libass",
