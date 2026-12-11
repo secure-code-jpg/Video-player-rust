@@ -8,7 +8,7 @@ The project is in initial development. See [TASKS.md](TASKS.md) for the implemen
 
 ## Build and run the test Flatpak
 
-Use an x86-64 Linux Wayland session with Flatpak 1.18.6 or later, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. Run these commands from the repository root.
+Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 3 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Run these commands from the repository root.
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo

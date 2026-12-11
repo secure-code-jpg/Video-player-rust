@@ -68,7 +68,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     .ok_or_else(|| io::Error::other("An OpenGL context is required."))?;
                 let render = mpv::open_window_context(display.display, resolver)?;
 
-                let endpoint = control.as_fd().try_clone_to_owned()?;
+                let endpoint = control.as_fd();
                 let wakeup = render.wakeup();
                 let context = creation.egui_ctx.clone();
                 let paint_error = Arc::new(OnceLock::new());
@@ -579,10 +579,9 @@ impl eframe::App for PlayerWindow<'_> {
         while remaining > 0
             && let Some(event) = self.render.as_mut().map(WindowContext::next_event)
         {
-            remaining -= 1;
             match event {
                 Ok(Event::Empty) => break,
-                Ok(Event::Other | Event::FileReplaced) => {}
+                Ok(Event::Other) => {}
                 Ok(Event::VideoLoadReply(result)) => {
                     self.loading_video = false;
                     match result {
@@ -639,19 +638,20 @@ impl eframe::App for PlayerWindow<'_> {
                     self.reset_playback(PlaybackState::Error);
                     self.status = Some(format!("Playback failed: {error}"));
                 }
-                Ok(Event::EndOfFile | Event::FileEnded) => {
+                Ok(Event::FileEnded) => {
                     self.reset_playback(PlaybackState::Ended);
                     self.status = None;
                 }
                 Ok(Event::Shutdown) => {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
-                    break;
+                    return;
                 }
                 Err(error) => {
                     self.fail(context, error);
-                    break;
+                    return;
                 }
             }
+            remaining -= 1;
         }
         if remaining == 0 {
             context.request_repaint_after(PLAYBACK_PASS_DELAY);

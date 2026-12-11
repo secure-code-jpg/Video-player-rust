@@ -139,14 +139,9 @@ impl<'bus> Chooser<'bus> {
                 if matches!(kind, SelectionKind::Subtitle) && !subtitle_path(&path) {
                     return Err(SelectionError::InvalidSelection);
                 }
-                let descriptor = open_selection(&path)?;
-                if matches!(kind, SelectionKind::Subtitle) {
-                    let size = fstat(&descriptor)
-                        .map_err(|_| SelectionError::FileUnavailable)?
-                        .st_size;
-                    if !u64::try_from(size).is_ok_and(|size| size <= protocol::MAX_SUBTITLE_BYTES) {
-                        return Err(SelectionError::InvalidSelection);
-                    }
+                let (descriptor, size) = open_selection(&path)?;
+                if matches!(kind, SelectionKind::Subtitle) && size > protocol::MAX_SUBTITLE_BYTES {
+                    return Err(SelectionError::InvalidSelection);
                 }
                 Ok(Some(descriptor))
             }
@@ -251,7 +246,7 @@ fn subtitle_path(path: &std::path::Path) -> bool {
         })
 }
 
-fn open_selection(path: &std::path::Path) -> Result<OwnedFd, SelectionError> {
+fn open_selection(path: &std::path::Path) -> Result<(OwnedFd, u64), SelectionError> {
     let unavailable = SelectionError::FileUnavailable;
     // Pin the inode before opening it for I/O so device drivers are never invoked.
     let candidate = open(
@@ -278,7 +273,8 @@ fn open_selection(path: &std::path::Path) -> Result<OwnedFd, SelectionError> {
     {
         return Err(unavailable);
     }
-    Ok(descriptor)
+    let size = u64::try_from(metadata.st_size).map_err(|_| unavailable)?;
+    Ok((descriptor, size))
 }
 
 #[cfg(test)]
@@ -496,7 +492,8 @@ mod tests {
         let directory = TestDirectory::new()?;
         let regular = directory.0.join(format!("{} ☃ # %.mkv", "a".repeat(220)));
         fs::write(&regular, b"test video")?;
-        let descriptor = open_selection(&regular).unwrap();
+        let (descriptor, size) = open_selection(&regular).unwrap();
+        assert_eq!(size, 10);
         assert!(fcntl_getfd(&descriptor)?.contains(FdFlags::CLOEXEC));
         assert_eq!(fcntl_getfl(&descriptor)? & OFlags::ACCMODE, OFlags::RDONLY);
         let mut content = Vec::new();

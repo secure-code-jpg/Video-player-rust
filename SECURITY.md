@@ -17,7 +17,7 @@ Release requires tests of the installed Flatpak, including descriptor write isol
 
 The launcher passes the worker one connected Unix sequenced-packet socket. It expects a versioned `Ready` packet during startup. Both endpoints have two-second send and receive deadlines. A full queue or idle receive returns a bounded error.
 
-The receiver checks message direction and accepts file descriptors only with a video or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. The worker applies Landlock write and truncate restrictions before Ready. It allows writes to the Flatpak-provided DRM devices and `/dev/null`. Landlock ABI 3 or later is required and the worker exits if the kernel cannot enforce the policy. T112 tracks verification inside the installed Flatpak.
+The receiver checks message direction and accepts file descriptors only with a video or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Before Ready, the worker applies Landlock restrictions on writes, truncation, creation, deletion, renames and hard links. The Flatpak-provided DRM devices and `/dev/null` retain their device write access. Landlock ABI 3 or later is required and the worker exits if the kernel cannot enforce the policy. The expanded policy still needs verification inside the installed Flatpak.
 
 On startup failure, the launcher closes the control socket and gives the worker time to exit. If the worker stays alive, the launcher asks the Flatpak portal to kill the process group. [Installed shutdown and isolation checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48524342170)
 
@@ -30,12 +30,15 @@ checks. Demux buffer settings bound packet queues approximately. They do not
 limit total worker RSS, decoded surfaces, fonts, or all allocations in native
 libraries.
 
-The launcher waits for startup over a nonblocking socket and bounds the
-number of duplicate requests it discards during a single chooser operation.
+The launcher waits for Ready over a nonblocking socket and concurrently
+watches the Flatpak portal's exit signal. It bounds the number of duplicate
+requests it discards during a single chooser operation.
 The worker treats a full response channel or a lost native event sequence as
 a failure. This prevents continuing with ambiguous descriptor ownership.
 
-The libmpv callbacks share a nonblocking event counter. Callback removal is
+The libmpv callbacks share a nonblocking event counter. Client-event
+notifications also mark the native queue for draining so repaint-only
+notifications can skip it. Callback removal is
 synchronized by libmpv and happens before releasing the callback data. GL
 calls require the original context and thread. The idle transition applies
 libmpv's pending teardown through its skip-rendering mode, which releases

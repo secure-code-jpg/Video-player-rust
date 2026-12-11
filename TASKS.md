@@ -209,9 +209,9 @@ GitHub+1
 
 - [x] **T065.** Implement a minimal typed zbus proxy for the required methods.
 
-- [x] **T066.** Query the supported portal version and capabilities.
+- [x] **T066.** Query the supported portal version and capabilities. The launcher checks the version. The inspected capability mask applies to optional PID-sharing flags.
 
-- [x] **T067.** Implement restricted sandbox creation. The app requires Flatpak 1.18.6 or later for the patched Spawn portal.
+- [x] **T067.** Implement restricted sandbox creation. The patched Spawn portal requires Flatpak 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series.
 
 - [x] **T068.** Enable the sandbox and network-isolation spawn flags.
 
@@ -886,6 +886,7 @@ Do not attempt to sanitise subtitle formats with custom parsers. Treat all subti
 The source audit removed duplicate render wake-ups, reused the paint callback,
 bounded native event work per UI pass, suspended timeline observations while
 controls are hidden, and deferred subtitle metadata queries until menu use.
+Frame-only wakeups also skip polling the libmpv client event queue.
 Video loads now use asynchronous commands. Idle libmpv rendering resources
 are explicitly released, and bilinear chroma sampling avoids a separate
 full-resolution upscaling pass. The installed 4K and long-session measurements

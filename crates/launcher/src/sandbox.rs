@@ -32,7 +32,6 @@ const CLEAR_ENV: u32 = 1;
 const SANDBOX: u32 = 4;
 const NO_NETWORK: u32 = 8;
 const WATCH_BUS: u32 = 16;
-const NOTIFY_START: u32 = 64;
 const SHARE_DISPLAY: u32 = 1;
 const SHARE_SOUND: u32 = 2;
 const SHARE_GPU: u32 = 4;
@@ -46,9 +45,6 @@ const SIGKILL: u32 = 9;
 trait Flatpak {
     #[zbus(property, name = "version")]
     fn version(&self) -> zbus::Result<u32>;
-
-    #[zbus(property, name = "supports")]
-    fn supports(&self) -> zbus::Result<u32>;
 
     fn spawn(
         &self,
@@ -159,10 +155,8 @@ pub(crate) async fn run() -> Result<(), Error> {
     if version < MINIMUM_PORTAL_VERSION {
         return Err(Error::UnsupportedPortal(version));
     }
-    portal.supports().await?;
-
     // Subscribe before spawning so a fast exit cannot race signal registration.
-    let mut signals = portal.inner().receive_all_signals().await?;
+    let mut signals = portal.inner().receive_signal("SpawnExited").await?;
     let (control, worker_control) =
         protocol::control_socket_pair().map_err(Error::ControlSocket)?;
     let pid = {
@@ -192,6 +186,11 @@ enum WorkerOutcome {
     Closing,
 }
 
+enum WorkerStartup {
+    Received(Option<Incoming>),
+    Exited(u32),
+}
+
 async fn supervise_worker(
     signals: &mut SignalStream<'_>,
     pid: u32,
@@ -200,34 +199,40 @@ async fn supervise_worker(
     runtime: &SharedRuntime,
 ) -> Result<WorkerOutcome, Error> {
     let control = AsyncIo::new(runtime, File::from(control)).map_err(Error::ControlSocket)?;
-    let (event, ready) = runtime
+    let mut exit = pin!(wait_for_exit(signals, pid));
+    let startup = runtime
         .timeout(STARTUP_TIMEOUT, async {
-            let event = player_event(signals, pid).await?;
-            let ready = control
-                .read_with(|socket| protocol::receive_control(socket, Sender::Worker))
-                .await
-                .map_err(Error::ControlSocket)
-                .and_then(confirm_worker_ready);
-            Ok::<_, Error>((event, ready))
+            let mut ready =
+                pin!(control.read_with(|socket| protocol::receive_control(socket, Sender::Worker)));
+            poll_fn(|context| {
+                if let Poll::Ready(incoming) = ready.as_mut().poll(context) {
+                    return Poll::Ready(
+                        incoming
+                            .map(WorkerStartup::Received)
+                            .map_err(Error::ControlSocket),
+                    );
+                }
+                exit.as_mut()
+                    .poll(context)
+                    .map(|status| status.map(WorkerStartup::Exited))
+            })
+            .await
         })
         .await
         .map_err(|_| Error::StartupTimedOut)??;
-    if let PlayerEvent::Exited(status) = event {
-        let status = match ready {
-            Err(Error::MissingReady) => exit_result(status).and(Err(Error::MissingReady)),
-            result => result.and_then(|()| exit_result(status)),
-        };
-        return Ok(WorkerOutcome::Exited(status));
-    }
-
-    match ready {
+    let incoming = match startup {
+        WorkerStartup::Received(incoming) => incoming,
+        WorkerStartup::Exited(status) => {
+            return Ok(WorkerOutcome::Exited(
+                exit_result(status).and(Err(Error::MissingReady)),
+            ));
+        }
+    };
+    match confirm_worker_ready(incoming) {
         Ok(()) => {}
         Err(Error::MissingReady) => {
             // The socket can close before the portal delivers SpawnExited.
-            match runtime
-                .timeout(TERMINATION_GRACE, wait_for_exit(signals, pid))
-                .await
-            {
+            match runtime.timeout(TERMINATION_GRACE, exit.as_mut()).await {
                 Ok(status) => {
                     return Ok(WorkerOutcome::Exited(
                         exit_result(status?).and(Err(Error::MissingReady)),
@@ -238,7 +243,6 @@ async fn supervise_worker(
         }
         Err(error) => return Err(error),
     }
-    let mut exit = pin!(wait_for_exit(signals, pid));
     let mut requests = pin!(serve_requests(&control, runtime, async |kind| {
         let mut chooser = Chooser::new(connection, runtime).await?;
         chooser.select(kind).await
@@ -283,13 +287,10 @@ async fn serve_requests(
         let closed = async {
             // Tolerate a small burst while a chooser is already pending, but
             // prevent a worker from endlessly keeping the launcher ready to read.
-            for _ in 0..MAX_DISCARDED_REQUESTS {
+            for _ in 0..=MAX_DISCARDED_REQUESTS {
                 if receive_request(control).await?.is_none() {
                     return Ok(());
                 }
-            }
-            if receive_request(control).await?.is_none() {
-                return Ok(());
             }
             Err(Error::ControlSocket(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -338,11 +339,13 @@ async fn serve_requests(
 
 fn confirm_worker_ready(incoming: Option<Incoming>) -> Result<(), Error> {
     match incoming {
-        Some(protocol::Incoming::Control(protocol::Message::Ready)) => Ok(()),
-        Some(protocol::Incoming::Control(protocol::Message::WorkerError(message))) => {
-            Err(Error::WorkerFailed(message))
-        }
-        _ => Err(Error::MissingReady),
+        Some(Incoming::Control(Message::Ready)) => Ok(()),
+        Some(Incoming::Control(Message::WorkerError(message))) => Err(Error::WorkerFailed(message)),
+        None => Err(Error::MissingReady),
+        _ => Err(Error::ControlSocket(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unexpected message during player startup.",
+        ))),
     }
 }
 
@@ -363,43 +366,20 @@ async fn spawn_player(portal: &FlatpakProxy<'_>, fds: &HashMap<u32, Fd<'_>>) -> 
             &argv,
             fds,
             &environment,
-            CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS | NOTIFY_START,
+            CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS,
             &options,
         )
         .await
         .map_err(Error::from)
 }
 
-enum PlayerEvent {
-    Started,
-    Exited(u32),
-}
-
-async fn player_event(signals: &mut SignalStream<'_>, pid: u32) -> Result<PlayerEvent, Error> {
+async fn wait_for_exit(signals: &mut SignalStream<'_>, pid: u32) -> Result<u32, Error> {
     loop {
         let signal = poll_fn(|context| Pin::new(&mut *signals).poll_next(context))
             .await
             .ok_or(Error::PortalDisconnected)?;
-        let header = signal.header();
-        let kind = header.member().map(|name| name.as_str());
-        if !matches!(kind, Some("SpawnStarted" | "SpawnExited")) {
-            continue;
-        }
-
-        let (signal_pid, value) = signal.body().deserialize::<(u32, u32)>()?;
+        let (signal_pid, status) = signal.body().deserialize::<(u32, u32)>()?;
         if signal_pid == pid {
-            return Ok(if kind == Some("SpawnStarted") {
-                PlayerEvent::Started
-            } else {
-                PlayerEvent::Exited(value)
-            });
-        }
-    }
-}
-
-async fn wait_for_exit(signals: &mut SignalStream<'_>, pid: u32) -> Result<u32, Error> {
-    loop {
-        if let PlayerEvent::Exited(status) = player_event(signals, pid).await? {
             return Ok(status);
         }
     }
@@ -459,10 +439,7 @@ mod tests {
             assert_eq!(envs.len(), 2);
             assert_eq!(envs["LANG"], "C.UTF-8");
             assert!(envs["WAYLAND_DISPLAY"].starts_with("wayland-"));
-            assert_eq!(
-                flags,
-                CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS | NOTIFY_START
-            );
+            assert_eq!(flags, CLEAR_ENV | SANDBOX | NO_NETWORK | WATCH_BUS);
             assert_eq!(
                 options["sandbox-flags"].downcast_ref::<u32>()?,
                 SHARE_DISPLAY | SHARE_SOUND | SHARE_GPU,
@@ -475,8 +452,9 @@ mod tests {
 
     #[test]
     #[ignore = "run inside a private dbus-run-session"]
-    fn spawn_passes_only_the_control_socket() {
+    fn spawn_uses_private_control_socket_for_startup() {
         zbus::block_on(async {
+            let runtime = SharedRuntime::current().unwrap();
             let _portal = Builder::session()
                 .name("org.freedesktop.portal.Flatpak")
                 .serve_at("/org/freedesktop/portal/Flatpak", TestSpawn)
@@ -489,9 +467,22 @@ mod tests {
                 .await
                 .unwrap();
             let portal = FlatpakProxy::new(&connection).await.unwrap();
-            let (_, worker) = protocol::control_socket_pair().unwrap();
+            let mut signals = portal.inner().receive_signal("SpawnExited").await.unwrap();
+            let (control, worker) = protocol::control_socket_pair().unwrap();
             let fds = spawn_descriptors(&worker);
-            assert_eq!(spawn_player(&portal, &fds).await.unwrap(), 42);
+            let pid = spawn_player(&portal, &fds).await.unwrap();
+            assert_eq!(pid, 42);
+            protocol::send_control(&worker, Message::Ready, None).unwrap();
+            protocol::send_control(&worker, Message::Closing, None).unwrap();
+            let outcome = runtime
+                .timeout(
+                    Duration::from_secs(2),
+                    supervise_worker(&mut signals, pid, control, &connection, &runtime),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(outcome, WorkerOutcome::Closing));
         });
     }
 

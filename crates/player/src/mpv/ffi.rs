@@ -49,7 +49,6 @@ const MAX_EXTERNAL_SUBTITLES: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
 const MPV_EVENT_IDLE: c_uint = 11;
-const MPV_END_FILE_REASON_EOF: c_uint = 0;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
 
 #[repr(C)]
@@ -79,10 +78,8 @@ struct MpvEvent {
 pub(crate) enum Event {
     Empty,
     Shutdown,
-    EndOfFile,
     FileLoaded,
     FileEnded,
-    FileReplaced,
     VideoLoadReply(Result<(), String>),
     Idle,
     Decoder(Option<Decoder>),
@@ -288,11 +285,13 @@ unsafe extern "C" {
 pub(super) struct Client {
     handle: NonNull<MpvHandle>,
     wakeup: Arc<Wakeup>,
+    draining_events: bool,
 }
 
 pub(crate) struct Wakeup {
     fd: OwnedFd,
     pending: AtomicBool,
+    client_events: AtomicBool,
 }
 
 impl Wakeup {
@@ -300,10 +299,14 @@ impl Wakeup {
         Ok(Self {
             fd: eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?,
             pending: AtomicBool::new(false),
+            client_events: AtomicBool::new(false),
         })
     }
 
-    fn signal(&self) {
+    fn signal(&self, client_events: bool) {
+        if client_events {
+            self.client_events.store(true, Ordering::Release);
+        }
         if self.pending.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -318,6 +321,11 @@ impl Wakeup {
                 }
             }
         }
+    }
+
+    fn take_client_events(&self) -> bool {
+        self.client_events.load(Ordering::Acquire)
+            && self.client_events.swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn acknowledge(&self) -> io::Result<bool> {
@@ -344,11 +352,11 @@ impl AsFd for Wakeup {
     }
 }
 
-unsafe extern "C" fn notify(data: *mut c_void) {
+unsafe extern "C" fn notify<const CLIENT_EVENTS: bool>(data: *mut c_void) {
     // SAFETY: Client keeps the Arc allocation live until libmpv synchronizes
     // removal of both callbacks. Wakeup only uses atomics and a nonblocking fd.
     let wakeup = unsafe { &*data.cast::<Wakeup>() };
-    if let Err(payload) = catch_unwind(|| wakeup.signal()) {
+    if let Err(payload) = catch_unwind(|| wakeup.signal(CLIENT_EVENTS)) {
         // A panic payload can itself panic on drop.
         std::mem::forget(payload);
     }
@@ -491,7 +499,7 @@ impl WindowContext {
         unsafe {
             mpv_render_context_set_update_callback(
                 renderer.as_ptr(),
-                Some(notify),
+                Some(notify::<false>),
                 Arc::as_ptr(&client.wakeup).cast_mut().cast(),
             );
         }
@@ -676,25 +684,24 @@ impl WindowContext {
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
-        if let Event::VideoLoadReply(result) = &event {
-            self.video.complete_load(result.is_ok())?;
-        }
-        if let Event::SubtitleAdded(result) = &event
-            && let Some(file) = self.subtitles.pending.take()
-            && result.is_ok()
-            && !self.subtitles.playback_ended
-        {
-            self.subtitles.retained.push(file);
-        }
-        if matches!(
-            &event,
-            Event::EndOfFile | Event::FileEnded | Event::PlaybackError(_)
-        ) {
-            self.subtitles.retained.clear();
-            self.subtitles.playback_ended = true;
-            if self.video.end_current() {
-                return Ok(Event::FileReplaced);
+        match &event {
+            Event::VideoLoadReply(result) => self.video.complete_load(result.is_ok())?,
+            Event::SubtitleAdded(result) => {
+                if let Some(file) = self.subtitles.pending.take()
+                    && result.is_ok()
+                    && !self.subtitles.playback_ended
+                {
+                    self.subtitles.retained.push(file);
+                }
             }
+            Event::FileEnded | Event::PlaybackError(_) => {
+                self.subtitles.retained.clear();
+                self.subtitles.playback_ended = true;
+                if self.video.end_current() {
+                    return Ok(Event::Other);
+                }
+            }
+            _ => {}
         }
         Ok(event)
     }
@@ -785,7 +792,11 @@ impl Client {
         // SAFETY: No existing client is required, and libmpv owns the returned allocation.
         let handle = unsafe { mpv_create() };
         NonNull::new(handle)
-            .map(|handle| Self { handle, wakeup })
+            .map(|handle| Self {
+                handle,
+                wakeup,
+                draining_events: false,
+            })
             .ok_or_else(|| io::Error::other("Could not create the libmpv client."))
     }
 
@@ -825,7 +836,7 @@ impl Client {
         unsafe {
             mpv_set_wakeup_callback(
                 self.handle.as_ptr(),
-                Some(notify),
+                Some(notify::<true>),
                 Arc::as_ptr(&self.wakeup).cast_mut().cast(),
             );
         }
@@ -934,12 +945,21 @@ impl Client {
     }
 
     pub(super) fn next_event(&mut self) -> io::Result<Event> {
+        if !self.draining_events && !self.wakeup.take_client_events() {
+            return Ok(Event::Empty);
+        }
+        // A bounded UI pass may stop before libmpv has emptied its queue.
+        // libmpv can coalesce callbacks until wait_event returns NONE.
+        self.draining_events = true;
         // SAFETY: This client is the sole event consumer. The result remains
         // live until the next event call, and no reference escapes this method.
         let event = unsafe { mpv_wait_event(self.handle.as_ptr(), 0.0).as_ref() }
             .ok_or_else(|| io::Error::other("libmpv returned a null event."))?;
         match event.event_id {
-            MPV_EVENT_NONE => Ok(Event::Empty),
+            MPV_EVENT_NONE => {
+                self.draining_events = false;
+                Ok(Event::Empty)
+            }
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
             MPV_EVENT_QUEUE_OVERFLOW => {
                 Err(io::Error::other("The playback event queue overflowed."))
@@ -972,7 +992,6 @@ impl Client {
                 let end = unsafe { event.data.cast::<EndFile>().as_ref() }
                     .ok_or_else(|| io::Error::other("libmpv returned no end-of-file data."))?;
                 match end.reason {
-                    MPV_END_FILE_REASON_EOF => Ok(Event::EndOfFile),
                     MPV_END_FILE_REASON_ERROR => {
                         Ok(Event::PlaybackError(mpv_error_message(end.error)))
                     }
@@ -1092,10 +1111,13 @@ mod tests {
         let wakeup = Wakeup::new()?;
         assert!(!wakeup.acknowledge()?);
         for _ in 0..3 {
-            wakeup.signal();
-            wakeup.signal();
+            wakeup.signal(false);
+            assert!(!wakeup.take_client_events());
+            wakeup.signal(true);
             assert!(wakeup.acknowledge()?);
             assert!(!wakeup.acknowledge()?);
+            assert!(wakeup.take_client_events());
+            assert!(!wakeup.take_client_events());
         }
         Ok(())
     }
