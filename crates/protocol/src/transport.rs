@@ -138,10 +138,8 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
             Ok(Some(Incoming::Video(descriptor)))
         }
         (Message::SubtitleDescriptor, Some(descriptor)) => {
-            validate_media_descriptor(&descriptor)?;
-            if !u64::try_from(fstat(&descriptor)?.st_size)
-                .is_ok_and(|size| size <= crate::MAX_SUBTITLE_BYTES)
-            {
+            let size = validate_media_descriptor(&descriptor)?;
+            if size > crate::MAX_SUBTITLE_BYTES {
                 return Err(invalid_data("External subtitle exceeds 16 MiB."));
             }
             Ok(Some(Incoming::Subtitle(descriptor)))
@@ -153,7 +151,7 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
     }
 }
 
-fn validate_media_descriptor(descriptor: &OwnedFd) -> io::Result<()> {
+fn validate_media_descriptor(descriptor: &OwnedFd) -> io::Result<u64> {
     let metadata = fstat(descriptor)?;
     let flags = fcntl_getfl(descriptor)?;
     if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
@@ -162,7 +160,7 @@ fn validate_media_descriptor(descriptor: &OwnedFd) -> io::Result<()> {
     {
         return Err(invalid_data("Expected a readable, read-only regular file."));
     }
-    Ok(())
+    u64::try_from(metadata.st_size).map_err(|_| invalid_data("Invalid media file size."))
 }
 
 fn invalid_data(message: &'static str) -> io::Error {

@@ -739,14 +739,22 @@ impl Client {
     }
 
     fn int_property(&self, name: &str) -> Option<i64> {
-        self.property(name, MPV_FORMAT_INT64)
+        // SAFETY: libmpv stores an i64 for MPV_FORMAT_INT64.
+        unsafe { self.property(name, MPV_FORMAT_INT64) }
     }
 
-    fn property<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
+    fn flag_property(&self, name: &str) -> bool {
+        // SAFETY: libmpv stores a C int for MPV_FORMAT_FLAG.
+        unsafe { self.property::<c_int>(name, MPV_FORMAT_FLAG) }.is_some_and(|value| value != 0)
+    }
+
+    /// The caller must supply storage of the exact Rust equivalent of the C
+    /// output type for this libmpv format.
+    unsafe fn property<T: Default>(&self, name: &str, format: c_int) -> Option<T> {
         let name = CString::new(name).ok()?;
         let mut value = T::default();
-        // SAFETY: This is called only with storage matching the requested libmpv
-        // format (i64, c_int, or a pointer to a libmpv-owned C string).
+        // SAFETY: The caller guarantees that the storage matches the format.
+        // The property name and output storage remain live for the call.
         let result = unsafe {
             mpv_get_property(
                 self.handle.as_ptr(),
@@ -759,7 +767,8 @@ impl Client {
     }
 
     fn string_property<T>(&self, name: &str, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let value: *mut c_char = self.property(name, MPV_FORMAT_STRING)?;
+        // SAFETY: libmpv stores a char pointer for MPV_FORMAT_STRING.
+        let value: *mut c_char = unsafe { self.property(name, MPV_FORMAT_STRING) }?;
         let value = NonNull::new(value)?;
         // SAFETY: For MPV_FORMAT_STRING libmpv returns an owned NUL-terminated
         // string. The callback receives bytes only for the duration of this call.
@@ -779,10 +788,6 @@ impl Client {
         })? {
             return None;
         }
-        let flag = |field| {
-            self.property::<c_int>(&format!("{prefix}/{field}"), MPV_FORMAT_FLAG)
-                .is_some_and(|value| value != 0)
-        };
         Some(SubtitleTrack {
             id: self
                 .int_property(&format!("{prefix}/id"))
@@ -790,8 +795,8 @@ impl Client {
             language: self
                 .string_property(&format!("{prefix}/lang"), subtitle_language)
                 .flatten(),
-            external: flag("external"),
-            selected: flag("selected"),
+            external: self.flag_property(&format!("{prefix}/external")),
+            selected: self.flag_property(&format!("{prefix}/selected")),
         })
     }
 

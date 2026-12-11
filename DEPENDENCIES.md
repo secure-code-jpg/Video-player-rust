@@ -1,6 +1,6 @@
 # Dependency registry
 
-These are candidates from the implementation brief. Verify release availability, compatibility, features and licence metadata before pinning any dependency.
+This registry records the project’s Rust, runtime and bundled playback dependencies.
 
 | Component | Starting version | Intended use and features | Upstream licence |
 | --- | --- | --- | --- |
@@ -22,6 +22,26 @@ These are candidates from the implementation brief. Verify release availability,
 | [FreeType](https://freetype.org/), [HarfBuzz](https://github.com/harfbuzz/harfbuzz) and [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) | Runtime-compatible | Fonts and text shaping | FreeType License OR GPL-2.0-or-later, HarfBuzz MIT-style, Fontconfig MIT-style |
 
 Prefer maintained runtime libraries. Record the resolved versions, build options and licence notices before distributing binaries.
+
+## Stable release review on 11 December 2026
+
+All seven direct Rust pins matched crates.io's latest stable versions. The
+pinned Rust 1.100.1 toolchain matched the stable channel. Cargo's lockfile
+update dry run reported zero changes compatible with the current manifest
+constraints and toolchain. Cargo Deny 0.22.3 reported `advisories ok` for the
+locked x86-64 graph with all workspace features enabled against RustSec
+database revision `b6bd079`.
+
+The native pins also matched the latest stable releases checked. The versions
+were libmpv 0.42.0, FFmpeg 9.1, libass 0.17.5, libplacebo 7.387.0, hwdata
+0.414 and libdisplay-info 0.4.0. Glad, Jinja and MarkupSafe use the exact
+submodule revisions of the libplacebo release. Runtime libraries are selected
+by Freedesktop SDK 26.08, whose latest published source tag checked was 26.08.6.
+That tag's libva recipe enables Wayland and exports the development library
+needed by libmpv's Wayland VA-API backend.
+
+This review covers RustSec advisories in the resolved Rust graph. The native
+and runtime advisory review and installed binary inventory remain open.
 
 ## Freedesktop SDK 26.08 native inventory
 
