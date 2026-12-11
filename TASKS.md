@@ -285,8 +285,10 @@ The launcher must not initialise graphics or audio merely because its outer Flat
 | `Ready`               | Player → Launcher | Worker initialised         |
 | `RequestOpenVideo`    | Player → Launcher | Request video chooser      |
 | `RequestOpenSubtitle` | Player → Launcher | Request subtitle chooser   |
+| `RequestOpenAudio`    | Player → Launcher | Request audio chooser      |
 | `SelectionCancelled`  | Launcher → Player | User cancelled selection   |
 | `SubtitleDescriptor`  | Launcher → Player | Transfer selected subtitle |
+| `AudioDescriptor`     | Launcher → Player | Transfer selected audio    |
 | `SelectionFailed`     | Launcher → Player | Fixed error code           |
 | `Shutdown`            | Launcher → Player | Request termination        |
 | `Closing`             | Player → Launcher | Application closing        |

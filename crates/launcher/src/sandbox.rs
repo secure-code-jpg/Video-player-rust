@@ -272,6 +272,7 @@ async fn receive_request(control: &AsyncIo<File, Shared>) -> Result<Option<Selec
         .map_err(Error::ControlSocket)?;
     match incoming {
         Some(Incoming::Control(Message::RequestOpenVideo)) => Ok(Some(SelectionKind::Video)),
+        Some(Incoming::Control(Message::RequestOpenAudio)) => Ok(Some(SelectionKind::Audio)),
         Some(Incoming::Control(Message::RequestOpenSubtitle)) => Ok(Some(SelectionKind::Subtitle)),
         Some(Incoming::Control(Message::WorkerError(message))) => Err(Error::WorkerFailed(message)),
         Some(Incoming::Control(Message::Closing)) | None => Ok(None),
@@ -320,6 +321,7 @@ async fn serve_requests(
             Ok(Some(descriptor)) => match kind {
                 SelectionKind::Video => (Message::VideoDescriptor, Some(descriptor)),
                 SelectionKind::Subtitle => (Message::SubtitleDescriptor, Some(descriptor)),
+                SelectionKind::Audio => (Message::AudioDescriptor, Some(descriptor)),
             },
             Ok(None) => (Message::SelectionCancelled, None),
             Err(error) => (Message::SelectionFailed(error), None),
@@ -524,7 +526,9 @@ mod tests {
                 selections.set(selections.get() + 1);
                 match kind {
                     SelectionKind::Video => Ok(None),
-                    SelectionKind::Subtitle => Err(SelectionError::FileUnavailable),
+                    SelectionKind::Subtitle | SelectionKind::Audio => {
+                        Err(SelectionError::FileUnavailable)
+                    }
                 }
             }));
             let mut worker = pin!(async {

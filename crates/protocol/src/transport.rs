@@ -29,6 +29,7 @@ pub enum Incoming {
     Control(Message),
     Video(OwnedFd),
     Subtitle(OwnedFd),
+    Audio(OwnedFd),
 }
 
 /// Send exactly one control packet, optionally with its media descriptor.
@@ -40,7 +41,7 @@ pub fn send_control(
 ) -> io::Result<()> {
     if matches!(
         &message,
-        Message::VideoDescriptor | Message::SubtitleDescriptor
+        Message::VideoDescriptor | Message::SubtitleDescriptor | Message::AudioDescriptor
     ) != descriptor.is_some()
     {
         return Err(io::Error::new(
@@ -120,11 +121,13 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
         Message::Ready
         | Message::RequestOpenVideo
         | Message::RequestOpenSubtitle
+        | Message::RequestOpenAudio
         | Message::Closing
         | Message::WorkerError(_) => Sender::Worker,
         Message::SelectionCancelled
         | Message::VideoDescriptor
         | Message::SubtitleDescriptor
+        | Message::AudioDescriptor
         | Message::SelectionFailed(_)
         | Message::Shutdown => Sender::Launcher,
     };
@@ -137,6 +140,10 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
             validate_media_descriptor(&descriptor)?;
             Ok(Some(Incoming::Video(descriptor)))
         }
+        (Message::AudioDescriptor, Some(descriptor)) => {
+            validate_media_descriptor(&descriptor)?;
+            Ok(Some(Incoming::Audio(descriptor)))
+        }
         (Message::SubtitleDescriptor, Some(descriptor)) => {
             let size = validate_media_descriptor(&descriptor)?;
             if size > crate::MAX_SUBTITLE_BYTES {
@@ -144,9 +151,13 @@ pub fn receive_control(socket: impl AsFd, sender: Sender) -> io::Result<Option<I
             }
             Ok(Some(Incoming::Subtitle(descriptor)))
         }
-        (Message::VideoDescriptor | Message::SubtitleDescriptor, None) | (_, Some(_)) => Err(
-            invalid_data("The control packet and descriptor do not match."),
-        ),
+        (
+            Message::VideoDescriptor | Message::SubtitleDescriptor | Message::AudioDescriptor,
+            None,
+        )
+        | (_, Some(_)) => Err(invalid_data(
+            "The control packet and descriptor do not match.",
+        )),
         (message, None) => Ok(Some(Incoming::Control(message))),
     }
 }
@@ -182,17 +193,19 @@ mod tests {
     #[test]
     fn read_only_regular_descriptor_is_delivered_close_on_exec() -> io::Result<()> {
         let (launcher, worker) = control_socket_pair()?;
-        let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
-        send_control(&launcher, Message::SubtitleDescriptor, Some(source.as_fd()))?;
-        let Some(Incoming::Subtitle(descriptor)) = receive_control(worker, Sender::Launcher)?
-        else {
-            panic!("expected a subtitle descriptor");
-        };
-
-        assert!(fcntl_getfd(&descriptor)?.contains(FdFlags::CLOEXEC));
-        let mut contents = String::new();
-        File::from(descriptor).read_to_string(&mut contents)?;
-        assert!(contents.starts_with("[package]"));
+        for message in [Message::AudioDescriptor, Message::SubtitleDescriptor] {
+            let source = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+            send_control(&launcher, message.clone(), Some(source.as_fd()))?;
+            let descriptor = match (message, receive_control(&worker, Sender::Launcher)?) {
+                (Message::AudioDescriptor, Some(Incoming::Audio(descriptor)))
+                | (Message::SubtitleDescriptor, Some(Incoming::Subtitle(descriptor))) => descriptor,
+                _ => panic!("expected the matching media descriptor"),
+            };
+            assert!(fcntl_getfd(&descriptor)?.contains(FdFlags::CLOEXEC));
+            let mut contents = String::new();
+            File::from(descriptor).read_to_string(&mut contents)?;
+            assert!(contents.starts_with("[package]"));
+        }
         Ok(())
     }
 
@@ -261,10 +274,12 @@ mod tests {
         let (launcher, worker) = control_socket_pair()?;
         let writable = memfd_create("control-test", MemfdFlags::CLOEXEC)?;
         let directory = File::open(env!("CARGO_MANIFEST_DIR"))?;
-        for descriptor in [writable.as_fd(), directory.as_fd()] {
-            send_control(&launcher, Message::SubtitleDescriptor, Some(descriptor))?;
-            let error = receive_control(&worker, Sender::Launcher).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        for message in [Message::AudioDescriptor, Message::SubtitleDescriptor] {
+            for descriptor in [writable.as_fd(), directory.as_fd()] {
+                send_control(&launcher, message.clone(), Some(descriptor))?;
+                let error = receive_control(&worker, Sender::Launcher).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            }
         }
         Ok(())
     }

@@ -20,6 +20,8 @@ use zbus::{Array, Connection, ObjectPath, OwnedObjectPath, Variant, export::futu
 use zruntime::SharedRuntime;
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(300);
+const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa"];
+const AUDIO_EXTENSIONS: &[&str] = &["m4a", "aac", "mp3", "flac"];
 const MAX_URI_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024;
 
@@ -50,6 +52,7 @@ trait Request {
 pub enum SelectionKind {
     Video,
     Subtitle,
+    Audio,
 }
 
 /// Serializes FileChooser calls on the launcher's filtered session bus.
@@ -136,7 +139,12 @@ impl<'bus> Chooser<'bus> {
                     .downcast_ref::<&str>()
                     .map_err(|_| SelectionError::InvalidSelection)?;
                 let path = selected_path(uri)?;
-                if matches!(kind, SelectionKind::Subtitle) && !subtitle_path(&path) {
+                let supported = match kind {
+                    SelectionKind::Video => true,
+                    SelectionKind::Subtitle => has_extension(&path, SUBTITLE_EXTENSIONS),
+                    SelectionKind::Audio => has_extension(&path, AUDIO_EXTENSIONS),
+                };
+                if !supported {
                     return Err(SelectionError::InvalidSelection);
                 }
                 let (descriptor, size) = open_selection(&path)?;
@@ -182,6 +190,18 @@ fn request_options(kind: SelectionKind, token: &str) -> (&'static str, HashMap<&
             vec![(
                 "MP4 and MKV videos",
                 vec![(0_u32, "*.[mM][pP]4"), (0, "*.[mM][kK][vV]")],
+            )],
+        ),
+        SelectionKind::Audio => (
+            "Open audio track",
+            vec![(
+                "M4A, AAC, MP3 and FLAC audio",
+                vec![
+                    (0, "*.[mM]4[aA]"),
+                    (0, "*.[aA][aA][cC]"),
+                    (0, "*.[mM][pP]3"),
+                    (0, "*.[fF][lL][aA][cC]"),
+                ],
             )],
         ),
         SelectionKind::Subtitle => (
@@ -236,11 +256,11 @@ fn selected_path(uri: &str) -> Result<PathBuf, SelectionError> {
     Ok(path)
 }
 
-fn subtitle_path(path: &std::path::Path) -> bool {
+fn has_extension(path: &std::path::Path, supported: &[&str]) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["srt", "ass", "ssa"]
+            supported
                 .iter()
                 .any(|supported| extension.eq_ignore_ascii_case(supported))
         })
@@ -478,12 +498,18 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_suffix_validation_is_case_insensitive_and_restricted() {
+    fn track_suffix_validation_is_case_insensitive_and_restricted() {
         for name in ["film.srt", "film.Ass", "film.SSA"] {
-            assert!(subtitle_path(Path::new(name)));
+            assert!(has_extension(Path::new(name), SUBTITLE_EXTENSIONS));
         }
         for name in ["film", "film.sup", "film.idx", "film.srt.mkv"] {
-            assert!(!subtitle_path(Path::new(name)));
+            assert!(!has_extension(Path::new(name), SUBTITLE_EXTENSIONS));
+        }
+        for name in ["dub.M4A", "dub.aac", "dub.Mp3", "dub.fLaC"] {
+            assert!(has_extension(Path::new(name), AUDIO_EXTENSIONS));
+        }
+        for name in ["dub", "dub.wav", "dub.mp3.mkv"] {
+            assert!(!has_extension(Path::new(name), AUDIO_EXTENSIONS));
         }
     }
 

@@ -104,7 +104,7 @@
                 "--disable-decoders",
                 "--enable-decoder=h264,hevc,av1,libdav1d,aac,mp3,mp3float,opus,flac,ac3,subrip,ass",
                 "--disable-demuxers",
-                "--enable-demuxer=mov,matroska,ass,srt",
+                "--enable-demuxer=mov,matroska,ass,srt,aac,mp3,flac",
                 "--disable-parsers",
                 "--enable-parser=h264,hevc,av1,aac,mpegaudio,opus,flac,ac3",
                 "--disable-hwaccels",

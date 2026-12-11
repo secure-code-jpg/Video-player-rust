@@ -32,6 +32,7 @@ pub(crate) fn open_window_context(
         (c"secondary-sid", c"no"),
         (c"sub-auto", c"no"),
         (c"sub-demuxer", c"lavf"),
+        (c"audio-demuxer", c"lavf"),
         (c"audio-pitch-correction", c"yes"),
         (c"input-default-bindings", c"no"),
         (c"input-vo-keyboard", c"no"),
@@ -43,7 +44,7 @@ pub(crate) fn open_window_context(
         (c"demuxer", c"lavf"),
         (
             c"demuxer-lavf-o",
-            c"format_whitelist=[mov,matroska,ass,srt]",
+            c"format_whitelist=[mov,matroska,ass,srt,aac,mp3,flac]",
         ),
         (c"vd", c"h264,hevc,libdav1d,av1"),
         (c"ad", AUDIO_DECODERS),

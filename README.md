@@ -64,6 +64,11 @@ During playback, open **Audio** to switch tracks. The menu shows the selected
 track and any available language tag. Each new video starts with automatic
 audio track selection.
 
+Choose **Audio → Open audio track…** during playback to load a separate AAC
+(in M4A or raw AAC), MP3, or FLAC file. The player selects the added track and keeps the
+original tracks available in the menu. You can add up to four audio files
+per video. Added tracks are released when playback ends or the video changes.
+
 ## Playback controls
 
 Scroll up or down over the video to change volume. The player briefly

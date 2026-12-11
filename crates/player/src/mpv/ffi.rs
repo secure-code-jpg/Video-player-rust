@@ -43,11 +43,12 @@ const SUBTITLE_SELECTION_PROPERTY: u64 = 6;
 const SUBTITLE_DELAY_PROPERTY: u64 = 7;
 const AUDIO_SELECTION_PROPERTY: u64 = 8;
 const SELECT_AUDIO_REPLY: u64 = 4;
+const ADD_AUDIO_REPLY: u64 = 5;
 const ADD_SUBTITLE_REPLY: u64 = 1;
 const LOAD_VIDEO_REPLY: u64 = 2;
 const SELECT_SUBTITLE_REPLY: u64 = 3;
 const MAX_TRACKS_SCANNED: i64 = 64;
-const MAX_EXTERNAL_SUBTITLES: usize = 4;
+const MAX_EXTERNAL_TRACKS_PER_KIND: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
 const MPV_EVENT_IDLE: c_uint = 11;
@@ -94,7 +95,7 @@ pub(crate) enum Event {
     SubtitleSelected,
     AudioSelected,
     SubtitleDelay(i32),
-    SubtitleAdded(Result<(), String>),
+    ExternalTrackAdded(TrackKind, Result<(), String>),
     Other,
 }
 
@@ -127,7 +128,7 @@ pub(crate) struct MediaTrack {
 }
 
 #[derive(Default)]
-struct ExternalSubtitles {
+struct ExternalTracks {
     retained: Vec<File>,
     pending: Option<File>,
     playback_ended: bool,
@@ -384,7 +385,8 @@ pub(crate) struct WindowContext {
     video: ManuallyDrop<VideoDescriptors>,
     properties_observed: bool,
     position_observed: bool,
-    subtitles: ManuallyDrop<ExternalSubtitles>,
+    subtitles: ManuallyDrop<ExternalTracks>,
+    audio: ManuallyDrop<ExternalTracks>,
 }
 
 pub(crate) struct RenderTarget {
@@ -564,7 +566,8 @@ impl WindowContext {
             video: ManuallyDrop::new(VideoDescriptors::default()),
             properties_observed: false,
             position_observed: false,
-            subtitles: ManuallyDrop::new(ExternalSubtitles::default()),
+            subtitles: ManuallyDrop::new(ExternalTracks::default()),
+            audio: ManuallyDrop::new(ExternalTracks::default()),
         })
     }
 
@@ -668,20 +671,21 @@ impl WindowContext {
         Ok(())
     }
 
-    pub(crate) fn add_subtitle(&mut self, subtitle: File) -> io::Result<()> {
-        if self.subtitles.pending.is_some()
-            || self.subtitles.retained.len() >= MAX_EXTERNAL_SUBTITLES
-        {
+    pub(crate) fn add_external_track(&mut self, kind: TrackKind, file: File) -> io::Result<()> {
+        let (tracks, reply, command) = match kind {
+            TrackKind::Audio => (&mut self.audio, ADD_AUDIO_REPLY, c"audio-add"),
+            TrackKind::Subtitle => (&mut self.subtitles, ADD_SUBTITLE_REPLY, c"sub-add"),
+        };
+        if tracks.pending.is_some() || tracks.retained.len() >= MAX_EXTERNAL_TRACKS_PER_KIND {
             return Err(io::Error::other(
-                "At most four external subtitle files can be loaded per video.",
+                "At most four external files of each track type can be loaded per video.",
             ));
         }
-        let uri =
-            CString::new(format!("fd://{}", subtitle.as_raw_fd())).map_err(io::Error::other)?;
+        let uri = CString::new(format!("fd://{}", file.as_raw_fd())).map_err(io::Error::other)?;
         self.client
-            .queue_command(ADD_SUBTITLE_REPLY, &[c"sub-add", &uri, c"select"])?;
-        self.subtitles.playback_ended = false;
-        self.subtitles.pending = Some(subtitle);
+            .queue_command(reply, &[command, &uri, c"select"])?;
+        tracks.playback_ended = false;
+        tracks.pending = Some(file);
         Ok(())
     }
 
@@ -740,17 +744,23 @@ impl WindowContext {
                     self.observe_position(true)?;
                 }
             }
-            Event::SubtitleAdded(result) => {
-                if let Some(file) = self.subtitles.pending.take()
+            Event::ExternalTrackAdded(kind, result) => {
+                let tracks = match kind {
+                    TrackKind::Audio => &mut self.audio,
+                    TrackKind::Subtitle => &mut self.subtitles,
+                };
+                if let Some(file) = tracks.pending.take()
                     && result.is_ok()
-                    && !self.subtitles.playback_ended
+                    && !tracks.playback_ended
                 {
-                    self.subtitles.retained.push(file);
+                    tracks.retained.push(file);
                 }
             }
             Event::FileEnded | Event::PlaybackError(_) => {
-                self.subtitles.retained.clear();
-                self.subtitles.playback_ended = true;
+                for tracks in [&mut self.audio, &mut self.subtitles] {
+                    tracks.retained.clear();
+                    tracks.playback_ended = true;
+                }
                 if self.video.end_current() {
                     return Ok(Event::Other);
                 }
@@ -812,6 +822,7 @@ impl Drop for WindowContext {
             ManuallyDrop::drop(&mut self.client);
             ManuallyDrop::drop(&mut self.video);
             ManuallyDrop::drop(&mut self.subtitles);
+            ManuallyDrop::drop(&mut self.audio);
         }
     }
 }
@@ -1036,7 +1047,8 @@ impl Client {
                 };
                 Ok(match event.reply_userdata {
                     LOAD_VIDEO_REPLY => Event::VideoLoadReply(result),
-                    ADD_SUBTITLE_REPLY => Event::SubtitleAdded(result),
+                    ADD_SUBTITLE_REPLY => Event::ExternalTrackAdded(TrackKind::Subtitle, result),
+                    ADD_AUDIO_REPLY => Event::ExternalTrackAdded(TrackKind::Audio, result),
                     SELECT_AUDIO_REPLY if result.is_ok() => Event::AudioSelected,
                     SELECT_SUBTITLE_REPLY if result.is_ok() => Event::SubtitleSelected,
                     _ => result.err().map_or(Event::Other, Event::CommandFailed),

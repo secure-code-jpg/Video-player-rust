@@ -115,7 +115,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     responses,
                     selecting: false,
                     loading_video: false,
-                    adding_subtitle: false,
+                    adding_track: false,
                     audio_tracks: None,
                     subtitles: Vec::new(),
                     subtitles_dirty: false,
@@ -151,7 +151,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
 enum PlayerResponse {
     Selection(Option<SelectionError>),
     Video(File),
-    Subtitle(File),
+    ExternalTrack(TrackKind, File),
 }
 
 struct CancelListener<'a>(BorrowedFd<'a>);
@@ -198,7 +198,10 @@ fn monitor(
                 }
                 Some(Incoming::Video(descriptor)) => PlayerResponse::Video(File::from(descriptor)),
                 Some(Incoming::Subtitle(descriptor)) => {
-                    PlayerResponse::Subtitle(File::from(descriptor))
+                    PlayerResponse::ExternalTrack(TrackKind::Subtitle, File::from(descriptor))
+                }
+                Some(Incoming::Audio(descriptor)) => {
+                    PlayerResponse::ExternalTrack(TrackKind::Audio, File::from(descriptor))
                 }
                 _ => {
                     return Err(io::Error::new(
@@ -262,7 +265,7 @@ struct PlayerWindow<'a> {
     responses: Receiver<PlayerResponse>,
     selecting: bool,
     loading_video: bool,
-    adding_subtitle: bool,
+    adding_track: bool,
     audio_tracks: Option<Vec<MediaTrack>>,
     subtitles: Vec<MediaTrack>,
     subtitles_dirty: bool,
@@ -287,7 +290,7 @@ impl PlayerWindow<'_> {
     fn can_choose(&self) -> bool {
         !self.selecting
             && !self.loading_video
-            && !self.adding_subtitle
+            && !self.adding_track
             && self.playback != PlaybackState::Loading
     }
 
@@ -321,6 +324,13 @@ impl PlayerWindow<'_> {
                 if let Err(error) = render.select_audio(track) {
                     self.status = Some(error.to_string());
                 }
+                ui.close();
+            }
+            if ui
+                .add_enabled(self.can_choose(), egui::Button::new("Open audio track…"))
+                .clicked()
+            {
+                self.choose(ui.ctx(), Message::RequestOpenAudio);
                 ui.close();
             }
         });
@@ -573,12 +583,12 @@ impl eframe::App for PlayerWindow<'_> {
                 PlayerResponse::Selection(error) => {
                     self.status = error.map(|error| error.to_string());
                 }
-                PlayerResponse::Subtitle(file) => {
+                PlayerResponse::ExternalTrack(kind, file) => {
                     if self.playback.can_control()
                         && let Some(render) = &mut self.render
                     {
-                        match render.add_subtitle(file) {
-                            Ok(()) => self.adding_subtitle = true,
+                        match render.add_external_track(kind, file) {
+                            Ok(()) => self.adding_track = true,
                             Err(error) => self.status = Some(error.to_string()),
                         }
                     }
@@ -643,16 +653,26 @@ impl eframe::App for PlayerWindow<'_> {
                     self.show_notice(PlaybackNotice::SubtitleSelection);
                 }
                 Ok(Event::SubtitleDelay(delay_ms)) => self.subtitle_delay_ms = delay_ms,
-                Ok(Event::SubtitleAdded(result)) => {
-                    self.adding_subtitle = false;
+                Ok(Event::ExternalTrackAdded(kind, result)) => {
+                    self.adding_track = false;
                     if self.playback.can_control() {
+                        let (description, notice) = match kind {
+                            TrackKind::Audio => {
+                                self.audio_tracks = None;
+                                ("audio track", PlaybackNotice::AudioSelection)
+                            }
+                            TrackKind::Subtitle => {
+                                self.subtitles_dirty = true;
+                                ("subtitle", PlaybackNotice::SubtitleSelection)
+                            }
+                        };
                         match result {
-                            Ok(()) => self.show_notice(PlaybackNotice::SubtitleSelection),
+                            Ok(()) => self.show_notice(notice),
                             Err(error) => {
-                                self.status = Some(format!("Could not open the subtitle: {error}"));
+                                self.status =
+                                    Some(format!("Could not open the {description}: {error}"));
                             }
                         }
-                        self.subtitles_dirty = true;
                     }
                 }
                 Ok(Event::Decoder(decoder)) => self.decoder = decoder,
@@ -749,7 +769,7 @@ impl eframe::App for PlayerWindow<'_> {
             && !self.controls_hidden
             && !self.selecting
             && !self.loading_video
-            && !self.adding_subtitle
+            && !self.adding_track
             && !popup_open
             && self.status.is_none();
         self.controls_deadline =

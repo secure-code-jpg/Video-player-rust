@@ -9,8 +9,10 @@ pub enum Message {
     Ready,
     RequestOpenVideo,
     RequestOpenSubtitle,
+    RequestOpenAudio,
     SelectionCancelled,
     SubtitleDescriptor,
+    AudioDescriptor,
     SelectionFailed(SelectionError),
     Shutdown,
     Closing,
@@ -82,6 +84,8 @@ impl Message {
             Self::Closing => 8,
             Self::WorkerError(_) => 9,
             Self::VideoDescriptor => 10,
+            Self::RequestOpenAudio => 11,
+            Self::AudioDescriptor => 12,
         };
         let payload = &mut buffer[2..];
         let length = match self {
@@ -137,7 +141,9 @@ impl Message {
                 Ok(Self::WorkerError(message.to_owned()))
             }
             (10, []) => Ok(Self::VideoDescriptor),
-            (1..=10, _) => Err(DecodeError::InvalidLength),
+            (11, []) => Ok(Self::RequestOpenAudio),
+            (12, []) => Ok(Self::AudioDescriptor),
+            (1..=12, _) => Err(DecodeError::InvalidLength),
             (opcode, _) => Err(DecodeError::UnknownOpcode(opcode)),
         }
     }
@@ -153,8 +159,10 @@ mod tests {
             Message::Ready,
             Message::RequestOpenVideo,
             Message::RequestOpenSubtitle,
+            Message::RequestOpenAudio,
             Message::SelectionCancelled,
             Message::SubtitleDescriptor,
+            Message::AudioDescriptor,
             Message::SelectionFailed(SelectionError::PortalUnavailable),
             Message::SelectionFailed(SelectionError::InvalidSelection),
             Message::SelectionFailed(SelectionError::FileUnavailable),
@@ -193,8 +201,8 @@ mod tests {
             Err(DecodeError::UnsupportedVersion(2))
         );
         assert_eq!(
-            Message::decode(&[1, 11]),
-            Err(DecodeError::UnknownOpcode(11))
+            Message::decode(&[1, 13]),
+            Err(DecodeError::UnknownOpcode(13))
         );
         assert_eq!(Message::decode(&[1, 9]), Err(DecodeError::InvalidLength));
         assert_eq!(
