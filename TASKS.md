@@ -775,7 +775,7 @@ Store playback speed as an integer percentage.
 
 ```
 const MIN_SPEED: u16 = 10;
-const MAX_SPEED: u16 = 300;
+const MAX_SPEED: u16 = 500;
 const DEFAULT_SPEED: u16 = 100;
 const SPEED_STEP: u16 = 10;
 ```

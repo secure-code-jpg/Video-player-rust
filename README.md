@@ -71,6 +71,9 @@ per video. Added tracks are released when playback ends or the video changes.
 
 ## Playback controls
 
+Press `]` to speed up and `[` to slow down in 0.1× steps, from 0.1× to 5×.
+Press Backspace to return to 1×.
+
 Scroll up or down over the video to change volume. The player briefly
 displays the volume and other playback changes above the picture. Speed,
 volume, and mute carry over when you open another video in the same session.
