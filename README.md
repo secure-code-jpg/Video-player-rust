@@ -1,6 +1,6 @@
-# Video Player
+# plain video
 
-An offline video player for x86-64 Linux, designed for Wayland and Flatpak. It plays H.264, HEVC, and AV1 video in MP4 and MKV with embedded and external subtitles, Intel VA-API decoding, and a minimal egui interface.
+plain video is an offline video player for x86-64 Linux, designed for Wayland and Flatpak. It plays H.264, HEVC, and AV1 video in MP4 and MKV with embedded and external subtitles, Intel VA-API decoding, and a minimal egui interface.
 
 The trusted launcher uses the desktop FileChooser portal to obtain access to user-selected files and hand read-only descriptors to a restricted worker. The worker requires a Linux kernel with Landlock ABI 5 or later enabled. The playback worker uses libmpv for decoding and OpenGL for rendering. The same restricted worker can open replacement videos from the chooser.
 
