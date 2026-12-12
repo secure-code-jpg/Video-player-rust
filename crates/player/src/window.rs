@@ -34,6 +34,10 @@ use crate::mpv::{
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
 const FULLSCREEN_CURSOR_EDGE: f32 = 24.0;
 const MAX_PLAYBACK_EVENTS_PER_PASS: usize = 64;
+const MIN_SPEED: u16 = 10;
+const MAX_SPEED: u16 = 500;
+const DEFAULT_SPEED: u16 = 100;
+const SPEED_STEP: u16 = 10;
 const VOLUME_STEP: i8 = 5;
 const SUBTITLE_STEP_MS: i32 = 200;
 const SCROLL_POINTS_PER_STEP: f32 = 40.0;
@@ -123,7 +127,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     subtitle_delay_ms: 0,
                     status: None,
                     decoder: None,
-                    speed: 100,
+                    speed: DEFAULT_SPEED,
                     volume_scroll: 0.0,
                     position: None,
                     duration: None,
@@ -477,11 +481,7 @@ impl PlayerWindow<'_> {
                 self.playback_action(action);
             }
         }
-        for (key, speed) in [
-            (Key::OpenBracket, self.speed.saturating_sub(10).max(10)),
-            (Key::CloseBracket, self.speed.saturating_add(10).min(300)),
-            (Key::Backspace, 100),
-        ] {
+        for (key, speed) in speed_shortcuts(self.speed) {
             if context.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
                 self.playback_action(Action::Speed(speed));
             }
@@ -911,6 +911,20 @@ fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
     selection
 }
 
+fn speed_shortcuts(speed: u16) -> [(Key, u16); 3] {
+    [
+        (
+            Key::OpenBracket,
+            speed.saturating_sub(SPEED_STEP).max(MIN_SPEED),
+        ),
+        (
+            Key::CloseBracket,
+            speed.saturating_add(SPEED_STEP).min(MAX_SPEED),
+        ),
+        (Key::Backspace, DEFAULT_SPEED),
+    ]
+}
+
 fn wheel_volume_change(events: &mut Vec<egui::Event>, remainder: &mut f32) -> i8 {
     let limit = f32::from(MAX_SCROLL_STEPS);
     let mut distance = 0.0;
@@ -993,6 +1007,26 @@ fn format_time(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_shortcuts_step_through_three_times_and_stop_at_five_times() {
+        for (current, slower, faster) in [
+            (10, 10, 20),
+            (100, 90, 110),
+            (300, 290, 310),
+            (490, 480, 500),
+            (500, 490, 500),
+        ] {
+            assert_eq!(
+                speed_shortcuts(current),
+                [
+                    (Key::OpenBracket, slower),
+                    (Key::CloseBracket, faster),
+                    (Key::Backspace, 100),
+                ]
+            );
+        }
+    }
 
     #[test]
     fn wheel_volume_counts_detents_and_caps_a_large_scroll() {
