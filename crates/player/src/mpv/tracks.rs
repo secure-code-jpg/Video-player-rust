@@ -163,7 +163,12 @@ impl TrackCache {
     fn start_batch(&mut self, mut submit: impl FnMut(u64, Request) -> bool) -> bool {
         // IDs start above command and observer IDs. Never reuse a range on
         // replacement, even if both videos have identical track indices.
-        let Some(base) = self.base.checked_add(SLOTS) else {
+        // The upper half of reply IDs is reserved for primary video checks.
+        let Some(base) = self
+            .base
+            .checked_add(SLOTS)
+            .filter(|&base| base < super::VIDEO_QUERY_BASE)
+        else {
             return false;
         };
         self.base = base;

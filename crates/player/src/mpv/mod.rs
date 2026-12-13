@@ -13,6 +13,12 @@ use std::{
     sync::Arc,
 };
 
+// Keep decoder checks disjoint from menu request IDs, even across replacements.
+const VIDEO_QUERY_BASE: u64 = 1 << 63;
+const PRIMARY_FORMATS: &CStr = c"format_whitelist=[mov,matroska]";
+const AUDIO_FORMATS: &CStr = c"format_whitelist=[mov,aac,mp3,flac]";
+const SUBTITLE_FORMATS: &CStr = c"format_whitelist=[ass,srt]";
+const VIDEO_DECODERS: &CStr = c"h264,hevc,libdav1d,av1";
 const AUDIO_DECODERS: &CStr = c"aac,mp3,mp3float,opus,flac,ac3";
 
 pub(crate) fn open_window_context(
@@ -42,11 +48,9 @@ pub(crate) fn open_window_context(
         (c"demuxer-max-bytes", c"32MiB"),
         (c"demuxer-max-back-bytes", c"8MiB"),
         (c"demuxer", c"lavf"),
-        (
-            c"demuxer-lavf-o",
-            c"format_whitelist=[mov,matroska,ass,srt,aac,mp3,flac]",
-        ),
-        (c"vd", c"h264,hevc,libdav1d,av1"),
+        (c"demuxer-lavf-o", PRIMARY_FORMATS),
+        (c"audio-display", c"no"),
+        (c"vd", VIDEO_DECODERS),
         (c"ad", AUDIO_DECODERS),
         (c"vo", c"libmpv"),
         // A bilinear chroma sample avoids libmpv's full-resolution chroma pass.

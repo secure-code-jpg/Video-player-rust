@@ -595,7 +595,11 @@ impl eframe::App for PlayerWindow<'_> {
                     }
                 }
                 PlayerResponse::Video(media) => {
-                    match self.render.as_mut().map(|render| render.load(media)) {
+                    match self
+                        .render
+                        .as_mut()
+                        .map(|render| render.load(media, self.playback == PlaybackState::Paused))
+                    {
                         Some(Ok(())) => self.loading_video = true,
                         Some(Err(error)) => self.status = Some(error.to_string()),
                         None => {
@@ -616,7 +620,7 @@ impl eframe::App for PlayerWindow<'_> {
         {
             match event {
                 Ok(Event::Empty) => break,
-                Ok(Event::Other | Event::TracksChanged) => {}
+                Ok(Event::Other | Event::TracksChanged | Event::ExternalPolicySet(_)) => {}
                 Ok(Event::VideoLoadReply(result)) => {
                     self.loading_video = false;
                     match result {
@@ -636,8 +640,9 @@ impl eframe::App for PlayerWindow<'_> {
                         render.request_idle_cleanup();
                     }
                 }
-                Ok(Event::FileLoaded) => {
-                    self.playback = PlaybackState::Playing.with_pause(self.paused);
+                Ok(Event::FileLoaded { paused }) => {
+                    self.paused = paused;
+                    self.playback = PlaybackState::Playing.with_pause(paused);
                 }
                 Ok(Event::AudioSelected) => {
                     self.show_notice(PlaybackNotice::AudioSelection);
@@ -731,7 +736,10 @@ impl eframe::App for PlayerWindow<'_> {
             self.fullscreen = fullscreen;
             self.show_notice(PlaybackNotice::Fullscreen(fullscreen));
         }
+        // libmpv needs the render callback to present its first paused frame
+        // while the video check is pending. Controls stay disabled until then.
         if self.playback.can_control()
+            || self.playback == PlaybackState::Loading
             || self
                 .render
                 .as_ref()

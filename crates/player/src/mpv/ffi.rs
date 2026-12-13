@@ -49,11 +49,19 @@ const ADD_AUDIO_REPLY: u64 = 5;
 const ADD_SUBTITLE_REPLY: u64 = 1;
 const LOAD_VIDEO_REPLY: u64 = 2;
 const SELECT_SUBTITLE_REPLY: u64 = 3;
+const AUDIO_POLICY_REPLY: u64 = 6;
+const SUBTITLE_POLICY_REPLY: u64 = 7;
+const RESUME_REPLY: u64 = 8;
+const STOP_REPLY: u64 = 9;
+const NO_VIDEO: &str = "No playable video. Open an MP4 or MKV with H.264, HEVC or AV1 video.";
 const MAX_EXTERNAL_TRACKS_PER_KIND: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_uint = 21;
 const MPV_EVENT_IDLE: c_uint = 11;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
+const MPV_ERROR_NOTHING_TO_PLAY: c_int = -16;
+const MPV_ERROR_UNKNOWN_FORMAT: c_int = -17;
 
 #[repr(C)]
 struct EndFile {
@@ -82,7 +90,7 @@ struct MpvEvent {
 pub(crate) enum Event {
     Empty,
     Shutdown,
-    FileLoaded,
+    FileLoaded { paused: bool },
     FileEnded,
     VideoLoadReply(Result<(), String>),
     Idle,
@@ -96,6 +104,7 @@ pub(crate) enum Event {
     SubtitleSelected,
     AudioSelected,
     SubtitleDelay(i32),
+    ExternalPolicySet(TrackKind),
     ExternalTrackAdded(TrackKind, Result<(), String>),
     Other,
 }
@@ -112,6 +121,48 @@ fn decoder_from_mpv(value: &CStr) -> Decoder {
         b"no" => Decoder::Software,
         b"vaapi" => Decoder::Vaapi,
         _ => Decoder::OtherHardware,
+    }
+}
+
+#[derive(Default)]
+enum VideoCheck {
+    #[default]
+    Idle,
+    WaitingForFrame,
+    Checking {
+        decoder: bool,
+        frame: bool,
+    },
+    Verified,
+    Rejected,
+}
+
+impl VideoCheck {
+    // Only the two replies for this load count. A later frame cannot rescue
+    // an invalid decoder, nor can an old load supply a missing frame.
+    fn record(&mut self, base: u64, id: u64, value: Value<'_>) {
+        let Self::Checking { decoder, frame } = self else {
+            return;
+        };
+        match (id.checked_sub(base), value) {
+            (Some(0), Value::Text(name))
+                if super::VIDEO_DECODERS
+                    .to_bytes()
+                    .split(|b| *b == b',')
+                    .any(|allowed| allowed == name) =>
+            {
+                *decoder = true
+            }
+            (Some(1), Value::Integer(width)) if width > 0 => *frame = true,
+            (Some(0 | 1), _) => {
+                *self = Self::Rejected;
+                return;
+            }
+            _ => return,
+        }
+        if *decoder && *frame {
+            *self = Self::Verified;
+        }
     }
 }
 
@@ -285,6 +336,9 @@ pub(super) struct Client {
     wakeup: Arc<Wakeup>,
     draining_events: bool,
     tracks: TrackCache,
+    video_check: VideoCheck,
+    video_query: u64,
+    start_paused: bool,
 }
 
 pub(crate) struct Wakeup {
@@ -619,11 +673,16 @@ impl WindowContext {
             .queue_command(0, &[c"expand-properties", c"show-text", message])
     }
 
-    pub(crate) fn load(&mut self, media: File) -> io::Result<()> {
-        if self.video.pending.is_some() {
-            return Err(io::Error::other(
-                "A video replacement is already in progress.",
-            ));
+    fn media_change_pending(&self) -> bool {
+        self.audio.pending.is_some()
+            || self.subtitles.pending.is_some()
+            || self.video.pending.is_some()
+            || !matches!(self.client.video_check, VideoCheck::Idle)
+    }
+
+    pub(crate) fn load(&mut self, media: File, start_paused: bool) -> io::Result<()> {
+        if self.media_change_pending() {
+            return Err(io::Error::other("A media operation is still pending."));
         }
         if !self.properties_observed {
             for (id, name, format) in [
@@ -639,6 +698,7 @@ impl WindowContext {
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
         self.client.load(&uri)?;
+        self.client.start_paused = start_paused;
         self.client.tracks.invalidate();
         self.video.pending = Some(PendingVideo::AwaitingReply(media));
         Ok(())
@@ -659,21 +719,49 @@ impl WindowContext {
     }
 
     pub(crate) fn add_external_track(&mut self, kind: TrackKind, file: File) -> io::Result<()> {
-        let (tracks, reply, command) = match kind {
-            TrackKind::Audio => (&mut self.audio, ADD_AUDIO_REPLY, c"audio-add"),
-            TrackKind::Subtitle => (&mut self.subtitles, ADD_SUBTITLE_REPLY, c"sub-add"),
+        // Both forms of *-add use the same lavf options. Serialize the policy
+        // change and add, and never start a new load between their replies.
+        if self.media_change_pending() || self.video.current.is_none() {
+            return Err(io::Error::other(
+                "Cannot add a track during a media change.",
+            ));
+        }
+        let (tracks, reply, formats) = match kind {
+            TrackKind::Audio => (&mut self.audio, AUDIO_POLICY_REPLY, super::AUDIO_FORMATS),
+            TrackKind::Subtitle => (
+                &mut self.subtitles,
+                SUBTITLE_POLICY_REPLY,
+                super::SUBTITLE_FORMATS,
+            ),
         };
-        if tracks.pending.is_some() || tracks.retained.len() >= MAX_EXTERNAL_TRACKS_PER_KIND {
+        if tracks.retained.len() >= MAX_EXTERNAL_TRACKS_PER_KIND {
             return Err(io::Error::other(
                 "At most four external files of each track type can be loaded per video.",
             ));
         }
-        let uri = CString::new(format!("fd://{}", file.as_raw_fd())).map_err(io::Error::other)?;
-        self.client
-            .queue_command(reply, &[command, &uri, c"select"])?;
+        // libmpv restores PRIMARY_FORMATS when the current file ends.
+        self.client.queue_command(
+            reply,
+            &[c"set", c"file-local-options/demuxer-lavf-o", formats],
+        )?;
         tracks.playback_ended = false;
         tracks.pending = Some(file);
         Ok(())
+    }
+
+    fn add_after_policy(&mut self, kind: TrackKind) -> io::Result<()> {
+        let (tracks, reply, command) = match kind {
+            TrackKind::Audio => (&self.audio, ADD_AUDIO_REPLY, c"audio-add"),
+            TrackKind::Subtitle => (&self.subtitles, ADD_SUBTITLE_REPLY, c"sub-add"),
+        };
+        let file = tracks
+            .pending
+            .as_ref()
+            .filter(|_| !tracks.playback_ended)
+            .ok_or_else(|| io::Error::other("Playback ended before the track could be added."))?;
+        let uri = CString::new(format!("fd://{}", file.as_raw_fd())).map_err(io::Error::other)?;
+        self.client
+            .queue_command(reply, &[command, &uri, c"select"])
     }
 
     pub(crate) fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
@@ -712,11 +800,17 @@ impl WindowContext {
     }
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
-        let event = self.client.next_event()?;
+        let event = match self.client.next_event()? {
+            Event::ExternalPolicySet(kind) => match self.add_after_policy(kind) {
+                Ok(()) => return Ok(Event::Other),
+                Err(error) => Event::ExternalTrackAdded(kind, Err(error.to_string())),
+            },
+            event => event,
+        };
         // Include END_FILE even when it is consumed here during replacement.
         if matches!(
             event,
-            Event::FileLoaded
+            Event::FileLoaded { .. }
                 | Event::FileEnded
                 | Event::PlaybackError(_)
                 | Event::Shutdown
@@ -737,7 +831,7 @@ impl WindowContext {
                         .store(false, Ordering::Relaxed);
                 }
             }
-            Event::FileLoaded => {
+            Event::FileLoaded { .. } => {
                 // The UI clears these values per file. A replacement can have
                 // the same duration or decoder, so request fresh observations.
                 for (id, name, format) in [
@@ -853,6 +947,9 @@ impl Client {
                 wakeup,
                 draining_events: false,
                 tracks: TrackCache::default(),
+                video_check: VideoCheck::Idle,
+                video_query: super::VIDEO_QUERY_BASE,
+                start_paused: false,
             })
             .ok_or_else(|| io::Error::other("Could not create the libmpv client."))
     }
@@ -925,7 +1022,7 @@ impl Client {
         Ok(())
     }
 
-    pub(super) fn load(&mut self, uri: &CStr) -> io::Result<()> {
+    fn load(&mut self, uri: &CStr) -> io::Result<()> {
         self.queue_command(
             LOAD_VIDEO_REPLY,
             &[
@@ -933,7 +1030,7 @@ impl Client {
                 uri,
                 c"replace",
                 c"-1",
-                c"aid=auto,sid=no,sub-delay=0",
+                c"vid=auto,aid=auto,sid=no,sub-delay=0,pause=yes",
             ],
         )
     }
@@ -961,6 +1058,66 @@ impl Client {
         Ok(())
     }
 
+    fn request_property(handle: NonNull<MpvHandle>, id: u64, name: &CStr, format: c_int) -> bool {
+        // SAFETY: The initialized client is live. libmpv copies the NUL-
+        // terminated name before returning and owns the eventual reply.
+        unsafe { mpv_get_property_async(handle.as_ptr(), id, name.as_ptr(), format) >= 0 }
+    }
+
+    fn reject_video(&mut self) -> io::Result<Event> {
+        // Keep the descriptor and loading state until END_FILE, even after
+        // stop is acknowledged. The demuxer can still be using the fd.
+        self.video_check = VideoCheck::Rejected;
+        self.queue_command(STOP_REPLY, &[c"stop"])?;
+        Ok(Event::Other)
+    }
+
+    fn check_video(&mut self) -> io::Result<Event> {
+        // PLAYBACK_RESTART follows initial decoding, including while paused.
+        // A selected track or successful FILE_LOADED alone proves neither.
+        let Some(id) = self.video_query.checked_add(2) else {
+            return self.reject_video();
+        };
+        self.video_query = id;
+        self.video_check = VideoCheck::Checking {
+            decoder: false,
+            frame: false,
+        };
+        if !Self::request_property(
+            self.handle,
+            id,
+            c"current-tracks/video/decoder",
+            MPV_FORMAT_STRING,
+        ) || !Self::request_property(
+            self.handle,
+            id + 1,
+            c"video-dec-params/w",
+            MPV_FORMAT_INT64,
+        ) {
+            return self.reject_video();
+        }
+        Ok(Event::Other)
+    }
+
+    fn video_reply(&mut self, id: u64, value: Value<'_>) -> io::Result<Event> {
+        if !matches!(self.video_check, VideoCheck::Checking { .. }) {
+            return Ok(Event::Other);
+        }
+        self.video_check.record(self.video_query, id, value);
+        match self.video_check {
+            VideoCheck::Rejected => self.reject_video(),
+            VideoCheck::Verified if self.start_paused => {
+                self.video_check = VideoCheck::Idle;
+                Ok(Event::FileLoaded { paused: true })
+            }
+            VideoCheck::Verified => {
+                self.queue_command(RESUME_REPLY, &[c"set", c"file-local-options/pause", c"no"])?;
+                Ok(Event::Other)
+            }
+            _ => Ok(Event::Other),
+        }
+    }
+
     fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
         self.tracks.menu(kind, |id, request| {
             let mut buffer = [0u8; 32];
@@ -984,9 +1141,7 @@ impl Client {
                     (name, format)
                 }
             };
-            // SAFETY: The initialized client is live. libmpv copies the NUL-
-            // terminated name before returning and owns the eventual reply.
-            unsafe { mpv_get_property_async(self.handle.as_ptr(), id, name.as_ptr(), format) >= 0 }
+            Self::request_property(self.handle, id, name, format)
         })
     }
 
@@ -1020,13 +1175,16 @@ impl Client {
                             .data
                             .cast::<EventProperty>()
                             .as_ref()
-                            .and_then(|p| track_value(p))
+                            .and_then(|p| property_value(p))
                     }
                 } else {
                     None
                 };
-                self.tracks
-                    .reply(event.reply_userdata, value.unwrap_or(Value::Unavailable));
+                let value = value.unwrap_or(Value::Unavailable);
+                if event.reply_userdata >= super::VIDEO_QUERY_BASE {
+                    return self.video_reply(event.reply_userdata, value);
+                }
+                self.tracks.reply(event.reply_userdata, value);
                 Ok(Event::Other)
             }
             MPV_EVENT_COMMAND_REPLY => {
@@ -1037,6 +1195,27 @@ impl Client {
                 };
                 Ok(match event.reply_userdata {
                     LOAD_VIDEO_REPLY => Event::VideoLoadReply(result),
+                    AUDIO_POLICY_REPLY | SUBTITLE_POLICY_REPLY => {
+                        let kind = if event.reply_userdata == AUDIO_POLICY_REPLY {
+                            TrackKind::Audio
+                        } else {
+                            TrackKind::Subtitle
+                        };
+                        match result {
+                            Ok(()) => Event::ExternalPolicySet(kind),
+                            Err(error) => Event::ExternalTrackAdded(kind, Err(error)),
+                        }
+                    }
+                    RESUME_REPLY if matches!(self.video_check, VideoCheck::Verified) => {
+                        if result.is_err() {
+                            return self.reject_video();
+                        }
+                        self.video_check = VideoCheck::Idle;
+                        Event::FileLoaded { paused: false }
+                    }
+                    STOP_REPLY if result.is_err() => {
+                        return Err(io::Error::other("Could not stop rejected playback."));
+                    }
                     ADD_SUBTITLE_REPLY => Event::ExternalTrackAdded(TrackKind::Subtitle, result),
                     ADD_AUDIO_REPLY => Event::ExternalTrackAdded(TrackKind::Audio, result),
                     SELECT_AUDIO_REPLY if result.is_ok() => Event::AudioSelected,
@@ -1053,16 +1232,31 @@ impl Client {
                     unsafe { property_event(event.reply_userdata, property) }
                 }))
             }
-            MPV_EVENT_FILE_LOADED => Ok(Event::FileLoaded),
+            MPV_EVENT_FILE_LOADED => {
+                self.video_check = VideoCheck::WaitingForFrame;
+                Ok(Event::Other)
+            }
+            MPV_EVENT_PLAYBACK_RESTART
+                if matches!(self.video_check, VideoCheck::WaitingForFrame) =>
+            {
+                self.check_video()
+            }
             MPV_EVENT_IDLE => Ok(Event::Idle),
             MPV_EVENT_END_FILE => {
                 // SAFETY: The pinned API specifies EndFile as the data type
                 // for this event ID. The data shares the event's lifetime.
                 let end = unsafe { event.data.cast::<EndFile>().as_ref() }
                     .ok_or_else(|| io::Error::other("libmpv returned no end-of-file data."))?;
+                if !matches!(std::mem::take(&mut self.video_check), VideoCheck::Idle) {
+                    return Ok(Event::PlaybackError(NO_VIDEO.into()));
+                }
                 match end.reason {
                     MPV_END_FILE_REASON_ERROR => {
-                        Ok(Event::PlaybackError(mpv_error_message(end.error)))
+                        let message = match end.error {
+                            MPV_ERROR_NOTHING_TO_PLAY | MPV_ERROR_UNKNOWN_FORMAT => NO_VIDEO.into(),
+                            code => mpv_error_message(code),
+                        };
+                        Ok(Event::PlaybackError(message))
                     }
                     _ => Ok(Event::FileEnded),
                 }
@@ -1086,7 +1280,7 @@ fn mpv_error_message(error: c_int) -> String {
 }
 
 /// The property must be a live libmpv event with a payload matching its format.
-unsafe fn track_value(property: &EventProperty) -> Option<Value<'_>> {
+unsafe fn property_value(property: &EventProperty) -> Option<Value<'_>> {
     // SAFETY: Each format selects its documented scalar type. libmpv owns the
     // payload and the NUL-terminated string until the next mpv_wait_event.
     unsafe {
@@ -1169,9 +1363,34 @@ impl Drop for Client {
 mod tests {
     use super::{
         Decoder, Event, EventProperty, MPV_FORMAT_DOUBLE, PendingVideo, SUBTITLE_DELAY_PROPERTY,
-        VideoDescriptors, Wakeup, decoder_from_mpv, property_event,
+        Value, VideoCheck, VideoDescriptors, Wakeup, decoder_from_mpv, property_event,
     };
     use std::{fs::File, io, os::fd::AsRawFd, ptr};
+
+    #[test]
+    fn video_needs_a_supported_decoder_and_a_frame_from_the_same_load() {
+        let checking = || VideoCheck::Checking {
+            decoder: false,
+            frame: false,
+        };
+        let mut check = checking();
+        check.record(12, 11, Value::Integer(1920));
+        check.record(12, 12, Value::Text(b"h264"));
+        assert!(matches!(check, VideoCheck::Checking { .. }));
+        check.record(12, 13, Value::Integer(1920));
+        assert!(matches!(check, VideoCheck::Verified));
+
+        for invalid in [Value::Text(b"vp9"), Value::Unavailable] {
+            let mut check = checking();
+            check.record(12, 13, Value::Integer(1920));
+            check.record(12, 12, invalid);
+            assert!(matches!(check, VideoCheck::Rejected));
+        }
+        let mut check = checking();
+        check.record(12, 13, Value::Unavailable);
+        check.record(12, 12, Value::Text(b"hevc"));
+        assert!(matches!(check, VideoCheck::Rejected));
+    }
 
     #[test]
     fn subtitle_delay_preserves_sign_and_rounds_to_milliseconds() {
