@@ -5,7 +5,7 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void},
     fs::File,
-    io,
+    io::{self, Write},
     mem::ManuallyDrop,
     os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     panic::catch_unwind,
@@ -17,6 +17,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
+use super::tracks::{Field, Request, TrackCache, TrackKind, TrackList, Value};
 use eframe::glow::{self, HasContext};
 use rustix::{
     event::{EventfdFlags, eventfd},
@@ -25,6 +26,7 @@ use rustix::{
 
 const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
+const MPV_EVENT_GET_PROPERTY_REPLY: c_uint = 3;
 const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
 const MPV_EVENT_TICK: c_uint = 14;
 const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
@@ -47,7 +49,6 @@ const ADD_AUDIO_REPLY: u64 = 5;
 const ADD_SUBTITLE_REPLY: u64 = 1;
 const LOAD_VIDEO_REPLY: u64 = 2;
 const SELECT_SUBTITLE_REPLY: u64 = 3;
-const MAX_TRACKS_SCANNED: i64 = 64;
 const MAX_EXTERNAL_TRACKS_PER_KIND: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
@@ -114,19 +115,6 @@ fn decoder_from_mpv(value: &CStr) -> Decoder {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum TrackKind {
-    Audio,
-    Subtitle,
-}
-
-pub(crate) struct MediaTrack {
-    pub(crate) id: i64,
-    pub(crate) language: Option<String>,
-    pub(crate) external: bool,
-    pub(crate) selected: bool,
-}
-
 #[derive(Default)]
 struct ExternalTracks {
     retained: Vec<File>,
@@ -183,12 +171,6 @@ struct EventProperty {
     name: *const c_char,
     format: c_int,
     data: *mut c_void,
-}
-
-enum PropertyOutput<'a> {
-    Integer(&'a mut i64),
-    Flag(&'a mut c_int),
-    String(&'a mut *mut c_char),
 }
 
 pub(crate) enum Action {
@@ -261,12 +243,11 @@ unsafe extern "C" {
         value: *const c_char,
     ) -> c_int;
     fn mpv_initialize(handle: *mut MpvHandle) -> c_int;
-    fn mpv_free(data: *mut c_void);
-    fn mpv_get_property(
+    fn mpv_get_property_async(
         handle: *mut MpvHandle,
+        reply_userdata: u64,
         name: *const c_char,
         format: c_int,
-        data: *mut c_void,
     ) -> c_int;
     fn mpv_observe_property(
         handle: *mut MpvHandle,
@@ -303,6 +284,7 @@ pub(super) struct Client {
     handle: NonNull<MpvHandle>,
     wakeup: Arc<Wakeup>,
     draining_events: bool,
+    tracks: TrackCache,
 }
 
 pub(crate) struct Wakeup {
@@ -657,6 +639,7 @@ impl WindowContext {
         }
         let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
         self.client.load(&uri)?;
+        self.client.tracks.invalidate();
         self.video.pending = Some(PendingVideo::AwaitingReply(media));
         Ok(())
     }
@@ -693,11 +676,18 @@ impl WindowContext {
         Ok(())
     }
 
-    pub(crate) fn tracks(&self, kind: TrackKind) -> Vec<MediaTrack> {
-        let count = self.client.int_property("track-list/count").unwrap_or(0);
-        (0..count.min(MAX_TRACKS_SCANNED))
-            .filter_map(|index| self.client.track(index, kind))
-            .collect()
+    pub(crate) fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
+        if self.video.pending.is_some() || self.video.current.is_none() {
+            return TrackList::Available {
+                tracks: &[],
+                complete: false,
+            };
+        }
+        self.client.tracks(kind)
+    }
+
+    pub(crate) fn retry_tracks(&mut self) {
+        self.client.tracks.invalidate();
     }
 
     pub(crate) fn select_subtitle(&mut self, track: Option<i64>) -> io::Result<()> {
@@ -723,6 +713,20 @@ impl WindowContext {
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
         let event = self.client.next_event()?;
+        // Include END_FILE even when it is consumed here during replacement.
+        if matches!(
+            event,
+            Event::FileLoaded
+                | Event::FileEnded
+                | Event::PlaybackError(_)
+                | Event::Shutdown
+                | Event::TracksChanged
+                | Event::AudioSelected
+                | Event::SubtitleSelected
+                | Event::ExternalTrackAdded(_, Ok(()))
+        ) {
+            self.client.tracks.invalidate();
+        }
         match &event {
             Event::VideoLoadReply(result) => {
                 self.video.complete_load(result.is_ok())?;
@@ -848,6 +852,7 @@ impl Client {
                 handle,
                 wakeup,
                 draining_events: false,
+                tracks: TrackCache::default(),
             })
             .ok_or_else(|| io::Error::other("Could not create the libmpv client."))
     }
@@ -956,71 +961,32 @@ impl Client {
         Ok(())
     }
 
-    fn int_property(&self, name: &str) -> Option<i64> {
-        let mut value = 0;
-        self.property(name, PropertyOutput::Integer(&mut value))?;
-        Some(value)
-    }
-
-    fn flag_property(&self, name: &str) -> bool {
-        let mut value = 0;
-        self.property(name, PropertyOutput::Flag(&mut value))
-            .is_some()
-            && value != 0
-    }
-
-    fn property(&self, name: &str, output: PropertyOutput<'_>) -> Option<()> {
-        let name = CString::new(name).ok()?;
-        let (format, data) = match output {
-            PropertyOutput::Integer(value) => (MPV_FORMAT_INT64, ptr::from_mut(value).cast()),
-            PropertyOutput::Flag(value) => (MPV_FORMAT_FLAG, ptr::from_mut(value).cast()),
-            PropertyOutput::String(value) => (MPV_FORMAT_STRING, ptr::from_mut(value).cast()),
-        };
-        // SAFETY: Each format uses its corresponding writable storage above.
-        // The client, property name and output remain live throughout the call.
-        let result = unsafe { mpv_get_property(self.handle.as_ptr(), name.as_ptr(), format, data) };
-        (result >= 0).then_some(())
-    }
-
-    fn string_property<T>(&self, name: &str, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let mut value = ptr::null_mut();
-        self.property(name, PropertyOutput::String(&mut value))?;
-        let value = NonNull::new(value)?;
-        // SAFETY: For MPV_FORMAT_STRING libmpv returns an owned NUL-terminated
-        // string. The callback receives bytes only for the duration of this call.
-        let result = read(unsafe { CStr::from_ptr(value.as_ptr()) }.to_bytes());
-        // SAFETY: This string was allocated by mpv_get_property for this caller.
-        unsafe { mpv_free(value.as_ptr().cast()) };
-        Some(result)
-    }
-
-    fn track(&self, index: i64, kind: TrackKind) -> Option<MediaTrack> {
-        let prefix = format!("track-list/{index}");
-        let stream_type: &[u8] = match kind {
-            TrackKind::Audio => b"audio",
-            TrackKind::Subtitle => b"sub",
-        };
-        if !self.string_property(&format!("{prefix}/type"), |value| value == stream_type)? {
-            return None;
-        }
-        if !self.string_property(&format!("{prefix}/codec"), |value| match kind {
-            TrackKind::Audio => super::AUDIO_DECODERS
-                .to_bytes()
-                .split(|byte| *byte == b',')
-                .any(|codec| codec == value),
-            TrackKind::Subtitle => matches!(value, b"subrip" | b"srt" | b"ass" | b"ssa"),
-        })? {
-            return None;
-        }
-        Some(MediaTrack {
-            id: self
-                .int_property(&format!("{prefix}/id"))
-                .filter(|id| *id > 0)?,
-            language: self
-                .string_property(&format!("{prefix}/lang"), track_language)
-                .flatten(),
-            external: self.flag_property(&format!("{prefix}/external")),
-            selected: self.flag_property(&format!("{prefix}/selected")),
+    fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
+        self.tracks.menu(kind, |id, request| {
+            let mut buffer = [0u8; 32];
+            let (name, format) = match request {
+                Request::Count => (c"track-list/count", MPV_FORMAT_INT64),
+                Request::Track(index, field) => {
+                    let (field, format) = match field {
+                        Field::Type => ("type", MPV_FORMAT_STRING),
+                        Field::Codec => ("codec", MPV_FORMAT_STRING),
+                        Field::Id => ("id", MPV_FORMAT_INT64),
+                        Field::Language => ("lang", MPV_FORMAT_STRING),
+                        Field::External => ("external", MPV_FORMAT_FLAG),
+                        Field::Selected => ("selected", MPV_FORMAT_FLAG),
+                    };
+                    if write!(&mut buffer[..], "track-list/{index}/{field}").is_err() {
+                        return false;
+                    }
+                    let Ok(name) = CStr::from_bytes_until_nul(&buffer) else {
+                        return false;
+                    };
+                    (name, format)
+                }
+            };
+            // SAFETY: The initialized client is live. libmpv copies the NUL-
+            // terminated name before returning and owns the eventual reply.
+            unsafe { mpv_get_property_async(self.handle.as_ptr(), id, name.as_ptr(), format) >= 0 }
         })
     }
 
@@ -1043,6 +1009,25 @@ impl Client {
             MPV_EVENT_SHUTDOWN => Ok(Event::Shutdown),
             MPV_EVENT_QUEUE_OVERFLOW => {
                 Err(io::Error::other("The playback event queue overflowed."))
+            }
+            MPV_EVENT_GET_PROPERTY_REPLY => {
+                // SAFETY: A successful GET_PROPERTY_REPLY carries an event-owned
+                // mpv_event_property. No borrowed data survives this call or
+                // the next mpv_wait_event. Failed replies still retire their ID.
+                let value = if event.error >= 0 {
+                    unsafe {
+                        event
+                            .data
+                            .cast::<EventProperty>()
+                            .as_ref()
+                            .and_then(|p| track_value(p))
+                    }
+                } else {
+                    None
+                };
+                self.tracks
+                    .reply(event.reply_userdata, value.unwrap_or(Value::Unavailable));
+                Ok(Event::Other)
             }
             MPV_EVENT_COMMAND_REPLY => {
                 let result = if event.error < 0 {
@@ -1100,16 +1085,21 @@ fn mpv_error_message(error: c_int) -> String {
     }
 }
 
-fn track_language(value: &[u8]) -> Option<String> {
-    if value.is_empty()
-        || value.len() > 15
-        || !value
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-    {
-        return None;
+/// The property must be a live libmpv event with a payload matching its format.
+unsafe fn track_value(property: &EventProperty) -> Option<Value<'_>> {
+    // SAFETY: Each format selects its documented scalar type. libmpv owns the
+    // payload and the NUL-terminated string until the next mpv_wait_event.
+    unsafe {
+        match property.format {
+            MPV_FORMAT_INT64 => Some(Value::Integer(*property.data.cast::<i64>().as_ref()?)),
+            MPV_FORMAT_FLAG => Some(Value::Flag(*property.data.cast::<c_int>().as_ref()? != 0)),
+            MPV_FORMAT_STRING => {
+                let string = *property.data.cast::<*const c_char>().as_ref()?;
+                (!string.is_null()).then(|| Value::Text(CStr::from_ptr(string).to_bytes()))
+            }
+            _ => None,
+        }
     }
-    std::str::from_utf8(value).ok().map(str::to_owned)
 }
 
 /// A non-null payload and any referenced string must be live and match the format.
@@ -1179,7 +1169,7 @@ impl Drop for Client {
 mod tests {
     use super::{
         Decoder, Event, EventProperty, MPV_FORMAT_DOUBLE, PendingVideo, SUBTITLE_DELAY_PROPERTY,
-        VideoDescriptors, Wakeup, decoder_from_mpv, property_event, track_language,
+        VideoDescriptors, Wakeup, decoder_from_mpv, property_event,
     };
     use std::{fs::File, io, os::fd::AsRawFd, ptr};
 
@@ -1265,12 +1255,5 @@ mod tests {
         assert_eq!(decoder_from_mpv(c"no"), Decoder::Software);
         assert_eq!(decoder_from_mpv(c"vaapi"), Decoder::Vaapi);
         assert_eq!(decoder_from_mpv(c"vaapi-copy"), Decoder::OtherHardware);
-    }
-    #[test]
-    fn track_languages_allow_only_short_ascii_tags() {
-        assert_eq!(track_language(b"pt-BR").as_deref(), Some("pt-BR"));
-        for invalid in [b"".as_slice(), b"en\n", b"en_US", b"0123456789012345"] {
-            assert_eq!(track_language(invalid), None);
-        }
     }
 }

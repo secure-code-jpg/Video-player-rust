@@ -1,11 +1,10 @@
 //! Fixed libmpv playback settings for the sandboxed worker.
 
 mod ffi;
+mod tracks;
 
-pub(crate) use ffi::{
-    Action, Decoder, Event, GlResolver, MediaTrack, PlaybackNotice, TrackKind, Wakeup,
-    WindowContext,
-};
+pub(crate) use ffi::{Action, Decoder, Event, GlResolver, PlaybackNotice, Wakeup, WindowContext};
+pub(crate) use tracks::{MediaTrack, TrackKind, TrackList};
 
 use std::{
     ffi::{CStr, c_void},
