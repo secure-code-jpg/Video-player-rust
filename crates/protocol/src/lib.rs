@@ -20,6 +20,9 @@ const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum size of a control packet, including its protocol header.
 pub(crate) const MAX_PACKET_BYTES: usize = 1024;
 
+/// Maximum size of a user-selected external subtitle file.
+pub const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The only inherited descriptor used for worker IPC.
 pub const CONTROL_FD: u32 = 0;
 
@@ -96,6 +99,3 @@ mod tests {
         Ok(())
     }
 }
-
-/// Maximum size of a user-selected external subtitle file.
-pub const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;

@@ -28,7 +28,8 @@ use rustix::{
 };
 
 use crate::mpv::{
-    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, TrackKind, Wakeup, WindowContext,
+    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, TrackKind, TrackList, Wakeup,
+    WindowContext,
 };
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -121,9 +122,6 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     selecting: false,
                     loading_video: false,
                     adding_track: false,
-                    audio_tracks: None,
-                    subtitles: Vec::new(),
-                    subtitles_dirty: false,
                     subtitle_delay_ms: 0,
                     status: None,
                     decoder: None,
@@ -271,9 +269,6 @@ struct PlayerWindow<'a> {
     selecting: bool,
     loading_video: bool,
     adding_track: bool,
-    audio_tracks: Option<Vec<MediaTrack>>,
-    subtitles: Vec<MediaTrack>,
-    subtitles_dirty: bool,
     subtitle_delay_ms: i32,
     status: Option<String>,
     decoder: Option<Decoder>,
@@ -312,25 +307,56 @@ impl PlayerWindow<'_> {
         }
     }
 
-    fn audio_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Audio", |ui| {
-            let Some(render) = &mut self.render else {
+    fn track_menu(&mut self, ui: &mut egui::Ui, kind: TrackKind) {
+        let Some(render) = &mut self.render else {
+            return;
+        };
+        if self.loading_video {
+            return;
+        }
+        let list = render.tracks(kind);
+        // Turning subtitles off doesn't require a track ID. Keep it available
+        // during a scan, but only mark it selected once all rows are known.
+        let off = kind == TrackKind::Subtitle && {
+            let selected = matches!(&list, TrackList::Available { tracks, complete: true }
+                if !tracks.iter().any(|track| track.selected));
+            ui.selectable_label(selected, "Off").clicked()
+        };
+        let result = if off {
+            render.select_subtitle(None)
+        } else {
+            let TrackList::Available { tracks, complete } = list else {
+                if ui.button("Retry loading tracks").clicked() {
+                    render.retry_tracks();
+                }
                 return;
             };
-            let tracks = self
-                .audio_tracks
-                .get_or_insert_with(|| render.tracks(TrackKind::Audio));
-            if tracks.is_empty() {
-                ui.label("No supported audio tracks");
-            }
-            if let Some(track) = track_list(ui, tracks)
-                && !self.loading_video
-            {
-                if let Err(error) = render.select_audio(track) {
-                    self.status = Some(error.to_string());
+            if !complete {
+                ui.label("Loading tracks…");
+                if tracks.is_empty() {
+                    return;
                 }
-                ui.close();
+            } else if tracks.is_empty() && kind == TrackKind::Audio {
+                ui.label("No supported audio tracks");
+                return;
             }
+            let Some(id) = track_list(ui, tracks) else {
+                return;
+            };
+            match kind {
+                TrackKind::Audio => render.select_audio(id),
+                TrackKind::Subtitle => render.select_subtitle(Some(id)),
+            }
+        };
+        if let Err(error) = result {
+            self.status = Some(error.to_string());
+        }
+        ui.close();
+    }
+
+    fn audio_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Audio", |ui| {
+            self.track_menu(ui, TrackKind::Audio);
             if ui
                 .add_enabled(self.can_choose(), egui::Button::new("Open audio track…"))
                 .clicked()
@@ -347,30 +373,7 @@ impl PlayerWindow<'_> {
         egui::containers::menu::MenuButton::new("Subtitles")
             .config(config)
             .ui(ui, |ui| {
-                if std::mem::take(&mut self.subtitles_dirty)
-                    && let Some(render) = &self.render
-                {
-                    self.subtitles = render.tracks(TrackKind::Subtitle);
-                }
-                let mut selection = None;
-                if ui
-                    .selectable_label(!self.subtitles.iter().any(|track| track.selected), "Off")
-                    .clicked()
-                {
-                    selection = Some(None);
-                }
-                if let Some(track) = track_list(ui, &self.subtitles) {
-                    selection = Some(Some(track));
-                }
-                if let Some(selection) = selection {
-                    if !self.loading_video
-                        && let Some(render) = &mut self.render
-                        && let Err(error) = render.select_subtitle(selection)
-                    {
-                        self.status = Some(error.to_string());
-                    }
-                    ui.close();
-                }
+                self.track_menu(ui, TrackKind::Subtitle);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Earlier (Y)").clicked() {
                         self.playback_action(Action::ShiftSubtitles(-SUBTITLE_STEP_MS));
@@ -548,9 +551,6 @@ impl PlayerWindow<'_> {
         self.controls_hidden = false;
         self.controls_deadline = None;
         self.decoder = None;
-        self.audio_tracks = None;
-        self.subtitles.clear();
-        self.subtitles_dirty = false;
         self.subtitle_delay_ms = 0;
         self.volume_scroll = 0.0;
         self.position = None;
@@ -595,7 +595,11 @@ impl eframe::App for PlayerWindow<'_> {
                     }
                 }
                 PlayerResponse::Video(media) => {
-                    match self.render.as_mut().map(|render| render.load(media)) {
+                    match self
+                        .render
+                        .as_mut()
+                        .map(|render| render.load(media, self.playback == PlaybackState::Paused))
+                    {
                         Some(Ok(())) => self.loading_video = true,
                         Some(Err(error)) => self.status = Some(error.to_string()),
                         None => {
@@ -616,7 +620,7 @@ impl eframe::App for PlayerWindow<'_> {
         {
             match event {
                 Ok(Event::Empty) => break,
-                Ok(Event::Other) => {}
+                Ok(Event::Other | Event::TracksChanged | Event::ExternalPolicySet(_)) => {}
                 Ok(Event::VideoLoadReply(result)) => {
                     self.loading_video = false;
                     match result {
@@ -636,21 +640,14 @@ impl eframe::App for PlayerWindow<'_> {
                         render.request_idle_cleanup();
                     }
                 }
-                Ok(Event::FileLoaded) => {
-                    self.playback = PlaybackState::Playing.with_pause(self.paused);
-                    self.audio_tracks = None;
-                    self.subtitles_dirty = true;
-                }
-                Ok(Event::TracksChanged) => {
-                    self.audio_tracks = None;
-                    self.subtitles_dirty = true;
+                Ok(Event::FileLoaded { paused }) => {
+                    self.paused = paused;
+                    self.playback = PlaybackState::Playing.with_pause(paused);
                 }
                 Ok(Event::AudioSelected) => {
-                    self.audio_tracks = None;
                     self.show_notice(PlaybackNotice::AudioSelection);
                 }
                 Ok(Event::SubtitleSelected) => {
-                    self.subtitles_dirty = true;
                     self.show_notice(PlaybackNotice::SubtitleSelection);
                 }
                 Ok(Event::SubtitleDelay(delay_ms)) => self.subtitle_delay_ms = delay_ms,
@@ -658,14 +655,8 @@ impl eframe::App for PlayerWindow<'_> {
                     self.adding_track = false;
                     if self.playback.can_control() {
                         let (description, notice) = match kind {
-                            TrackKind::Audio => {
-                                self.audio_tracks = None;
-                                ("audio track", PlaybackNotice::AudioSelection)
-                            }
-                            TrackKind::Subtitle => {
-                                self.subtitles_dirty = true;
-                                ("subtitle", PlaybackNotice::SubtitleSelection)
-                            }
+                            TrackKind::Audio => ("audio track", PlaybackNotice::AudioSelection),
+                            TrackKind::Subtitle => ("subtitle", PlaybackNotice::SubtitleSelection),
                         };
                         match result {
                             Ok(()) => self.show_notice(notice),
@@ -745,7 +736,10 @@ impl eframe::App for PlayerWindow<'_> {
             self.fullscreen = fullscreen;
             self.show_notice(PlaybackNotice::Fullscreen(fullscreen));
         }
+        // libmpv needs the render callback to present its first paused frame
+        // while the video check is pending. Controls stay disabled until then.
         if self.playback.can_control()
+            || self.playback == PlaybackState::Loading
             || self
                 .render
                 .as_ref()

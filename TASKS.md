@@ -529,6 +529,34 @@ Any unsupported security-critical option must be investigated. Do not silently i
 
 The packaged worker admits video through FFmpeg's MOV and Matroska demuxers and applies fixed audio and video decoder lists. Files are probed by content. The earlier installed test verified HEVC, AV1, and the allowed audio codecs in MP4 and MKV, and rejected standalone ADTS renamed to `.mkv`. That build predates restored H.264 support. FFmpeg groups WebM with Matroska and related formats with MOV. [Earlier installed codec verification](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48627926200)
 
+### Primary video and external track checks
+
+The primary lavf whitelist contains only MOV and Matroska. The player starts
+each file paused with cover art disabled. After the initial playback restart,
+it checks the active decoder and decoded frame width asynchronously before
+enabling controls. A rejected file retains its descriptor through `END_FILE`.
+Each external add waits for its own file-local lavf policy to succeed.
+libmpv restores the primary policy at file end.
+
+A headless Wayland run exercised the window with libmpv 0.42 and the reduced
+FFmpeg 9.1 codec and demuxer lists, software decoding and null audio output.
+The host lacked Landlock and an Intel GPU, so this run did not exercise the
+confined Flatpak or VA-API.
+
+| Input | Observed result |
+| --- | --- |
+| H.264 MP4 and MKV, HEVC Main 10 MKV, AV1 MKV | Accepted with H.264, HEVC and libdav1d decoders respectively |
+| H.264 without audio or with unsupported E-AC-3 | Accepted |
+| MKV with default VP9 and secondary H.264 | Selected H.264 |
+| Standalone AAC, MP3, FLAC or SRT | Rejected during primary loading |
+| Audio-only M4A, M4A with cover art, VP9 with or without AAC, damaged H.264 with AAC | Rejected without starting normal playback |
+| External AAC, M4A, MP3, FLAC, SRT, ASS and SSA | Selected the corresponding external track |
+| SRT submitted as audio or MP3 as subtitles | Rejected |
+
+In the same window, primary SRT and AAC still failed after external additions,
+a valid MP4 opened after each rejection, and replacing a paused video preserved
+pause.
+
 ### **Video codec allowlist**
 
 | Codec         | Support |

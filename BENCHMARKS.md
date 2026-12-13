@@ -140,3 +140,35 @@ renderer, this avoids the separate full-resolution chroma upscaling pass for
 subsampled sources. The trade-off is softer reconstruction around fine color
 edges. Luma scaling, HDR tone mapping and frame-drop policy use the existing
 settings. Record image quality and Render/3D engine use in the same comparison.
+
+## Asynchronous audio and subtitle menus
+
+A temporary harness exercised the real egui popups and libmpv 0.42 render
+context before (`3c0e4c7`) and after the async change. This was a debug build
+on two CPU cores with headless Weston, an 800×450 software OpenGL window,
+software H.264 decoding and null audio output. The host lacked Landlock and
+an Intel GPU, so the harness ran the window directly with synthetic clips.
+The production worker still requires confinement.
+
+Each seek run alternated the two menus 18 times and sought six times.
+The table covers the 12 opens with forced cache invalidation per clip.
+The maximum measures time spent in a single menu metadata call on the UI
+thread. The median measures elapsed time from popup content entry until
+the first track could be listed, including any intervening render passes.
+
+| Clip | Max UI call before | Max UI call after | Median to first track before | Median to first track after |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p, 3 tracks | 183.46 ms | 0.38 ms | 0.90 ms | 71.64 ms |
+| 4K, 3 tracks | 283.20 ms | 0.11 ms | 0.82 ms | 211.87 ms |
+| 160×90, 64 tracks | 195.82 ms | 1.05 ms | 4.75 ms | 34.25 ms |
+
+The popup can show loading status immediately. Uncached choices arrive on
+later passes. The 64-track scan finished in a median 335.69 ms and exposed
+rows progressively. Replacing that clip with 19 replies pending cleared the
+old rows immediately. Stopping with another 19 pending left zero outstanding
+replies and zero cached rows at end of playback.
+
+Separate 10-second, 24 fps runs with 12 menu opens and no seeking recorded
+72 → 74 output drops at 1080p and 186 → 186 at 4K. Decoder drops were zero.
+These single runs were limited by software rendering. They cannot establish
+a frame-rate or energy improvement on Intel hardware.
