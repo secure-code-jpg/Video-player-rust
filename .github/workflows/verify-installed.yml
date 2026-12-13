@@ -1,0 +1,68 @@
+name: Verify installed release a2e65ab
+
+on:
+    push:
+        branches: [codex/verify-installed-security]
+
+permissions:
+    contents: read
+    actions: read
+
+jobs:
+    verify:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - name: Fetch and authenticate the reviewed bundle
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  cd "$RUNNER_TEMP"
+                  gh api repos/secure-code-jpg/Video-player-rust/actions/artifacts/16678039955/zip > artifact.zip
+                  echo "e87c22328d12e2ef2d9181c11ecdca18289c520fb8c8515d5a4dbcdb014dfd68  artifact.zip" | sha256sum --check
+                  unzip artifact.zip video-player.flatpak
+                  echo "e79d37c80130f32fc76af347e95236a6a99af0e7736e24cdf032ce25da418b70  video-player.flatpak" | sha256sum --check
+
+            - name: Check out the source
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Set up Flatpak 1.18.6 and Flatpak Builder
+              run: |
+                  sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+                  sudo apt-get update
+                  sudo apt-get build-dep -y flatpak
+                  sudo apt-get install -y --no-install-recommends \
+                      weston ffmpeg pulseaudio pulseaudio-utils appstream dbus-daemon desktop-file-utils elfutils flatpak flatpak-builder \
+                      libgdk-pixbuf2.0-bin librsvg2-common meson ninja-build
+                  gdk-pixbuf-thumbnailer -s 128 \
+                      flatpak/io.github.secure_code_jpg.VideoPlayer.svg "$RUNNER_TEMP/video-player-icon.png"
+                  git clone --depth 1 --branch 1.18.6 --recurse-submodules --shallow-submodules \
+                      https://github.com/flatpak/flatpak.git "$RUNNER_TEMP/flatpak"
+                  cd "$RUNNER_TEMP/flatpak"
+                  test "$(git rev-parse HEAD)" = 7a986ba376d9e2fd8857b0afcdf5d171ef733b1f
+                  meson setup --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+                      -Dselinux_module=disabled -Ddbus_config_dir=/usr/share/dbus-1/system.d \
+                      -Dprivileged_group=sudo -Drun_media_dir=/media \
+                      -Dsystemdsystemunitdir=/lib/systemd/system \
+                      -Dsystemdsystemenvgendir=/lib/systemd/system-environment-generators \
+                      -Dsystem_helper_user=_flatpak -Dgtkdoc=disabled _build
+                  meson compile -C _build
+                  sudo meson install -C _build
+                  sudo ldconfig
+                  test "$(flatpak --version)" = "Flatpak 1.18.6"
+
+            - name: Compile a separate probe with the reviewed Landlock source
+              run: |
+                  rustup toolchain install 1.100.1 --profile minimal
+                  bash tools/build-policy.sh
+
+            - name: Test release, then isolated policy fixture on a private session
+              run: |
+                  uname -r
+                  unset DISPLAY
+                  export XDG_RUNTIME_DIR="$RUNNER_TEMP/private-runtime"
+                  install -d -m0700 "$XDG_RUNTIME_DIR"
+                  export WAYLAND_DISPLAY=wayland-ci
+                  dbus-run-session -- bash tools/installed-session.sh
