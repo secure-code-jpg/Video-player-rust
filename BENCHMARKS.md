@@ -172,3 +172,15 @@ Separate 10-second, 24 fps runs with 12 menu opens and no seeking recorded
 72 → 74 output drops at 1080p and 186 → 186 at 4K. Decoder drops were zero.
 These single runs were limited by software rendering. They cannot establish
 a frame-rate or energy improvement on Intel hardware.
+
+## Timeline activity after a failed file selection
+
+A headless Weston run used the window and libmpv event loop with software
+decoding, null audio and a local H.264 clip at approximately 24 fps. After a
+selection error, the first 1.5-second sample with controls visible recorded
+36 position events and 36 UI draws. A second 1.5-second sample after auto-hide
+recorded zero position events and 36 UI draws. Playback continued throughout.
+
+In separate paused and idle runs the notice expired after 3.01 and 3.02 seconds
+respectively. Both recorded zero UI draws in the 1.5-second sample after
+expiration. These counts measure event activity. Energy use was not measured.
