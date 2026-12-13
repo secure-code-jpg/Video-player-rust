@@ -17,7 +17,9 @@ use std::{
     thread::{self, ThreadId},
 };
 
-use super::tracks::{Field, Request, TrackCache, TrackKind, TrackList, Value};
+use super::tracks::{
+    AddedTrack, Field, Request, Selection, TrackCache, TrackKind, TrackList, Value,
+};
 use eframe::glow::{self, HasContext};
 use rustix::{
     event::{EventfdFlags, eventfd},
@@ -54,7 +56,6 @@ const SUBTITLE_POLICY_REPLY: u64 = 7;
 const RESUME_REPLY: u64 = 8;
 const STOP_REPLY: u64 = 9;
 const NO_VIDEO: &str = "No playable video. Open an MP4 or MKV with H.264, HEVC or AV1 video.";
-const MAX_EXTERNAL_TRACKS_PER_KIND: usize = 4;
 const MPV_EVENT_END_FILE: c_uint = 7;
 const MPV_EVENT_FILE_LOADED: c_uint = 8;
 const MPV_EVENT_PLAYBACK_RESTART: c_uint = 21;
@@ -336,6 +337,7 @@ pub(super) struct Client {
     wakeup: Arc<Wakeup>,
     draining_events: bool,
     tracks: TrackCache,
+    added: Option<AddedTrack>,
     video_check: VideoCheck,
     video_query: u64,
     start_paused: bool,
@@ -734,7 +736,7 @@ impl WindowContext {
                 super::SUBTITLE_FORMATS,
             ),
         };
-        if tracks.retained.len() >= MAX_EXTERNAL_TRACKS_PER_KIND {
+        if tracks.retained.len() >= super::MAX_EXTERNAL_TRACKS_PER_KIND {
             return Err(io::Error::other(
                 "At most four external files of each track type can be loaded per video.",
             ));
@@ -768,6 +770,7 @@ impl WindowContext {
         if self.video.pending.is_some() || self.video.current.is_none() {
             return TrackList::Available {
                 tracks: &[],
+                selection: Selection::Unknown,
                 complete: false,
             };
         }
@@ -808,18 +811,16 @@ impl WindowContext {
             event => event,
         };
         // Include END_FILE even when it is consumed here during replacement.
-        if matches!(
-            event,
+        match &event {
             Event::FileLoaded { .. }
-                | Event::FileEnded
-                | Event::PlaybackError(_)
-                | Event::Shutdown
-                | Event::TracksChanged
-                | Event::AudioSelected
-                | Event::SubtitleSelected
-                | Event::ExternalTrackAdded(_, Ok(()))
-        ) {
-            self.client.tracks.invalidate();
+            | Event::FileEnded
+            | Event::PlaybackError(_)
+            | Event::Shutdown => self.client.tracks.reset(),
+            Event::TracksChanged
+            | Event::AudioSelected
+            | Event::SubtitleSelected
+            | Event::ExternalTrackAdded(_, Ok(())) => self.client.tracks.invalidate(),
+            _ => {}
         }
         match &event {
             Event::VideoLoadReply(result) => {
@@ -847,6 +848,7 @@ impl WindowContext {
                 }
             }
             Event::ExternalTrackAdded(kind, result) => {
+                let added = self.client.added.take();
                 let tracks = match kind {
                     TrackKind::Audio => &mut self.audio,
                     TrackKind::Subtitle => &mut self.subtitles,
@@ -855,7 +857,12 @@ impl WindowContext {
                     && result.is_ok()
                     && !tracks.playback_ended
                 {
+                    // Native acceptance owns the fd even if optional metadata
+                    // was unavailable or the selected codec was unsupported.
                     tracks.retained.push(file);
+                    if let Some(added) = added {
+                        self.client.tracks.remember(added);
+                    }
                 }
             }
             Event::FileEnded | Event::PlaybackError(_) => {
@@ -947,6 +954,7 @@ impl Client {
                 wakeup,
                 draining_events: false,
                 tracks: TrackCache::default(),
+                added: None,
                 video_check: VideoCheck::Idle,
                 video_query: super::VIDEO_QUERY_BASE,
                 start_paused: false,
@@ -1118,30 +1126,70 @@ impl Client {
         }
     }
 
+    fn request_track_field(
+        handle: NonNull<MpvHandle>,
+        id: u64,
+        prefix: std::fmt::Arguments<'_>,
+        field: Field,
+    ) -> bool {
+        let (field, format) = match field {
+            Field::Type => ("type", MPV_FORMAT_STRING),
+            Field::Codec => ("codec", MPV_FORMAT_STRING),
+            Field::Id => ("id", MPV_FORMAT_INT64),
+            Field::Language => ("lang", MPV_FORMAT_STRING),
+            Field::External => ("external", MPV_FORMAT_FLAG),
+        };
+        let mut buffer = [0u8; 32];
+        if write!(&mut buffer[..], "{prefix}/{field}").is_err() {
+            return false;
+        }
+        let Ok(name) = CStr::from_bytes_until_nul(&buffer) else {
+            return false;
+        };
+        Self::request_property(handle, id, name, format)
+    }
+
+    fn added_track(&mut self, kind: TrackKind, result: Result<(), String>) -> Event {
+        if result.is_err() {
+            return Event::ExternalTrackAdded(kind, result);
+        }
+        let stream = match kind {
+            TrackKind::Audio => "audio",
+            TrackKind::Subtitle => "sub",
+        };
+        let added = AddedTrack::start(kind, |id, field| {
+            Self::request_track_field(
+                self.handle,
+                id,
+                format_args!("current-tracks/{stream}"),
+                field,
+            )
+        });
+        if added.complete() {
+            return Event::ExternalTrackAdded(kind, Ok(()));
+        }
+        self.added = Some(added);
+        Event::Other
+    }
+
     fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
-        self.tracks.menu(kind, |id, request| {
-            let mut buffer = [0u8; 32];
-            let (name, format) = match request {
-                Request::Count => (c"track-list/count", MPV_FORMAT_INT64),
-                Request::Track(index, field) => {
-                    let (field, format) = match field {
-                        Field::Type => ("type", MPV_FORMAT_STRING),
-                        Field::Codec => ("codec", MPV_FORMAT_STRING),
-                        Field::Id => ("id", MPV_FORMAT_INT64),
-                        Field::Language => ("lang", MPV_FORMAT_STRING),
-                        Field::External => ("external", MPV_FORMAT_FLAG),
-                        Field::Selected => ("selected", MPV_FORMAT_FLAG),
-                    };
-                    if write!(&mut buffer[..], "track-list/{index}/{field}").is_err() {
-                        return false;
-                    }
-                    let Ok(name) = CStr::from_bytes_until_nul(&buffer) else {
-                        return false;
-                    };
-                    (name, format)
-                }
-            };
-            Self::request_property(self.handle, id, name, format)
+        self.tracks.menu(kind, |id, request| match request {
+            Request::Count => {
+                Self::request_property(self.handle, id, c"track-list/count", MPV_FORMAT_INT64)
+            }
+            Request::Selection(kind) => {
+                let property = match kind {
+                    TrackKind::Audio => c"aid",
+                    TrackKind::Subtitle => c"sid",
+                };
+                Self::request_property(self.handle, id, property, MPV_FORMAT_STRING)
+            }
+            Request::Track(index, field) => Self::request_track_field(
+                self.handle,
+                id,
+                format_args!("track-list/{index}"),
+                field,
+            ),
         })
     }
 
@@ -1184,7 +1232,16 @@ impl Client {
                 if event.reply_userdata >= super::VIDEO_QUERY_BASE {
                     return self.video_reply(event.reply_userdata, value);
                 }
-                self.tracks.reply(event.reply_userdata, value);
+                if AddedTrack::owns(event.reply_userdata)
+                    && let Some(added) = &mut self.added
+                {
+                    added.reply(event.reply_userdata, value);
+                    if added.complete() {
+                        return Ok(Event::ExternalTrackAdded(added.kind, Ok(())));
+                    }
+                } else {
+                    self.tracks.reply(event.reply_userdata, value);
+                }
                 Ok(Event::Other)
             }
             MPV_EVENT_COMMAND_REPLY => {
@@ -1216,8 +1273,8 @@ impl Client {
                     STOP_REPLY if result.is_err() => {
                         return Err(io::Error::other("Could not stop rejected playback."));
                     }
-                    ADD_SUBTITLE_REPLY => Event::ExternalTrackAdded(TrackKind::Subtitle, result),
-                    ADD_AUDIO_REPLY => Event::ExternalTrackAdded(TrackKind::Audio, result),
+                    ADD_SUBTITLE_REPLY => self.added_track(TrackKind::Subtitle, result),
+                    ADD_AUDIO_REPLY => self.added_track(TrackKind::Audio, result),
                     SELECT_AUDIO_REPLY if result.is_ok() => Event::AudioSelected,
                     SELECT_SUBTITLE_REPLY if result.is_ok() => Event::SubtitleSelected,
                     _ => result.err().map_or(Event::Other, Event::CommandFailed),

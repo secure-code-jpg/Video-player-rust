@@ -28,8 +28,8 @@ use rustix::{
 };
 
 use crate::mpv::{
-    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, TrackKind, TrackList, Wakeup,
-    WindowContext,
+    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, Selection, TrackKind, TrackList,
+    Wakeup, WindowContext,
 };
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
@@ -314,18 +314,30 @@ impl PlayerWindow<'_> {
         if self.loading_video {
             return;
         }
+        if self.adding_track {
+            ui.label("Adding track…");
+            return;
+        }
         let list = render.tracks(kind);
-        // Turning subtitles off doesn't require a track ID. Keep it available
-        // during a scan, but only mark it selected once all rows are known.
         let off = kind == TrackKind::Subtitle && {
-            let selected = matches!(&list, TrackList::Available { tracks, complete: true }
-                if !tracks.iter().any(|track| track.selected));
+            let selected = matches!(
+                &list,
+                TrackList::Available {
+                    selection: Selection::Off,
+                    ..
+                }
+            );
             ui.selectable_label(selected, "Off").clicked()
         };
         let result = if off {
             render.select_subtitle(None)
         } else {
-            let TrackList::Available { tracks, complete } = list else {
+            let TrackList::Available {
+                tracks,
+                complete,
+                selection,
+            } = list
+            else {
                 if ui.button("Retry loading tracks").clicked() {
                     render.retry_tracks();
                 }
@@ -336,11 +348,15 @@ impl PlayerWindow<'_> {
                 if tracks.is_empty() {
                     return;
                 }
+            } else if let Selection::Track(id) = selection
+                && !tracks.iter().any(|track| track.id == id)
+            {
+                ui.label(format!("Selected track {id}"));
             } else if tracks.is_empty() && kind == TrackKind::Audio {
                 ui.label("No supported audio tracks");
                 return;
             }
-            let Some(id) = track_list(ui, tracks) else {
+            let Some(id) = track_list(ui, tracks, selection) else {
                 return;
             };
             match kind {
@@ -884,7 +900,7 @@ impl eframe::App for PlayerWindow<'_> {
     }
 }
 
-fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
+fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack], active: Selection) -> Option<i64> {
     let height = (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
     let mut selection = None;
     egui::ScrollArea::vertical()
@@ -897,7 +913,10 @@ fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
                     label.push_str(" · ");
                     label.push_str(language);
                 }
-                if ui.selectable_label(track.selected, label).clicked() {
+                if ui
+                    .selectable_label(active == Selection::Track(track.id), label)
+                    .clicked()
+                {
                     selection = Some(track.id);
                 }
             }
