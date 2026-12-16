@@ -21,6 +21,13 @@ flatpak install --user --reinstall ./video-player.flatpak
 flatpak run io.github.secure_code_jpg.VideoPlayer
 ```
 
+## Open MP4 files
+
+In your file manager, choose **Open With → plain video** for an MP4. Set it
+as the default for MP4 files to start playback on double-click. Selecting
+several MP4s opens one new window per file. Existing windows keep playing.
+Opening the app without a file still shows the empty player.
+
 ## Build and run the test Flatpak
 
 Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlock ABI 5 or later. The minimum Flatpak versions are 1.18.6 on the 1.18 series and 1.19.4 on the 1.19 series. Add Flathub to your user installation once.

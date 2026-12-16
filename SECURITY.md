@@ -2,6 +2,11 @@
 
 The launcher is the trusted process. It calls the FileChooser portal, validates local file URIs, opens authorized files read-only, and transfers only approved descriptors. It supervises the player in a nested Flatpak sandbox. The player reuses that sandbox when replacing media.
 
+For file-manager launches, Flatpak forwards one local path per window through
+the document portal. The launcher opens it with the same regular-file and
+read-only checks as a chooser selection. It sends the descriptor only after
+the worker reports Ready. The worker never receives the path as an argument.
+
 The player handles untrusted media and subtitles through libmpv. It receives narrowly scoped IPC, display, audio and rendering access. Its intended policy excludes networking, unrestricted filesystem and D-Bus access, user scripts, plugins and persistent playback state.
 
 Release requires installed tests of write isolation, effective permissions

@@ -2,7 +2,8 @@
 Type=Application
 Name=plain video
 Comment=Play local videos
-Exec=launcher
+Exec=launcher %f
+MimeType=video/mp4;
 Icon=io.github.secure_code_jpg.VideoPlayer
 Terminal=false
 Categories=AudioVideo;Video;

@@ -266,6 +266,11 @@ fn has_extension(path: &std::path::Path, supported: &[&str]) -> bool {
         })
 }
 
+/// Open a local file forwarded by Flatpak with the same checks as a chooser result.
+pub fn open_video(path: &std::path::Path) -> Result<OwnedFd, SelectionError> {
+    open_selection(path).map(|(file, _)| file)
+}
+
 fn open_selection(path: &std::path::Path) -> Result<(OwnedFd, u64), SelectionError> {
     let unavailable = SelectionError::FileUnavailable;
     // Pin the inode before opening it for I/O so device drivers are never invoked.
