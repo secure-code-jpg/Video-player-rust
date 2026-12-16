@@ -28,11 +28,12 @@ use rustix::{
 };
 
 use crate::mpv::{
-    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, TrackKind, TrackList, Wakeup,
-    WindowContext,
+    self, Action, Decoder, Event, MediaTrack, PlaybackNotice, Selection, TrackKind, TrackList,
+    Wakeup, WindowContext,
 };
 
 const CONTROLS_TIMEOUT: Duration = Duration::from_secs(3);
+const NOTIFICATION_TIMEOUT: Duration = Duration::from_secs(3);
 const FULLSCREEN_CURSOR_EDGE: f32 = 24.0;
 const MAX_PLAYBACK_EVENTS_PER_PASS: usize = 64;
 const MIN_SPEED: u16 = 10;
@@ -123,7 +124,8 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                     loading_video: false,
                     adding_track: false,
                     subtitle_delay_ms: 0,
-                    status: None,
+                    failure: None,
+                    notification: None,
                     decoder: None,
                     speed: DEFAULT_SPEED,
                     volume_scroll: 0.0,
@@ -257,6 +259,11 @@ impl PlaybackState {
     }
 }
 
+struct Notification {
+    message: String,
+    expires: Instant,
+}
+
 struct PlayerWindow<'a> {
     render: Option<WindowContext>,
     playback: PlaybackState,
@@ -270,7 +277,8 @@ struct PlayerWindow<'a> {
     loading_video: bool,
     adding_track: bool,
     subtitle_delay_ms: i32,
-    status: Option<String>,
+    failure: Option<String>,
+    notification: Option<Notification>,
     decoder: Option<Decoder>,
     speed: u16,
     volume_scroll: f32,
@@ -301,7 +309,7 @@ impl PlayerWindow<'_> {
         match protocol::send_control(self.control, request, None) {
             Ok(()) => {
                 self.selecting = true;
-                self.status = None;
+                self.notification = None;
             }
             Err(error) => self.fail(context, error),
         }
@@ -314,18 +322,30 @@ impl PlayerWindow<'_> {
         if self.loading_video {
             return;
         }
+        if self.adding_track {
+            ui.label("Adding track…");
+            return;
+        }
         let list = render.tracks(kind);
-        // Turning subtitles off doesn't require a track ID. Keep it available
-        // during a scan, but only mark it selected once all rows are known.
         let off = kind == TrackKind::Subtitle && {
-            let selected = matches!(&list, TrackList::Available { tracks, complete: true }
-                if !tracks.iter().any(|track| track.selected));
+            let selected = matches!(
+                &list,
+                TrackList::Available {
+                    selection: Selection::Off,
+                    ..
+                }
+            );
             ui.selectable_label(selected, "Off").clicked()
         };
         let result = if off {
             render.select_subtitle(None)
         } else {
-            let TrackList::Available { tracks, complete } = list else {
+            let TrackList::Available {
+                tracks,
+                complete,
+                selection,
+            } = list
+            else {
                 if ui.button("Retry loading tracks").clicked() {
                     render.retry_tracks();
                 }
@@ -336,11 +356,15 @@ impl PlayerWindow<'_> {
                 if tracks.is_empty() {
                     return;
                 }
+            } else if let Selection::Track(id) = selection
+                && !tracks.iter().any(|track| track.id == id)
+            {
+                ui.label(format!("Selected track {id}"));
             } else if tracks.is_empty() && kind == TrackKind::Audio {
                 ui.label("No supported audio tracks");
                 return;
             }
-            let Some(id) = track_list(ui, tracks) else {
+            let Some(id) = track_list(ui, tracks, selection) else {
                 return;
             };
             match kind {
@@ -349,7 +373,7 @@ impl PlayerWindow<'_> {
             }
         };
         if let Err(error) = result {
-            self.status = Some(error.to_string());
+            self.notify(error.to_string());
         }
         ui.close();
     }
@@ -408,7 +432,7 @@ impl PlayerWindow<'_> {
                         self.speed = speed;
                     }
                 }
-                Err(error) => self.status = Some(error.to_string()),
+                Err(error) => self.notify(error.to_string()),
             }
         }
     }
@@ -419,7 +443,7 @@ impl PlayerWindow<'_> {
             && let Some(render) = &mut self.render
             && let Err(error) = render.show_notice(notice)
         {
-            self.status = Some(error.to_string());
+            self.notify(error.to_string());
         }
     }
 
@@ -468,6 +492,7 @@ impl PlayerWindow<'_> {
             }
             pressed
         }) {
+            self.notification = None;
             self.controls_hidden = !(self.controls_hidden || automatically_hidden);
             self.scrub = None;
             self.show_notice(PlaybackNotice::ControlsHidden(self.controls_hidden));
@@ -546,7 +571,39 @@ impl PlayerWindow<'_> {
         });
     }
 
+    fn notify(&mut self, message: String) {
+        self.notification = Some(Notification {
+            message,
+            expires: Instant::now() + NOTIFICATION_TIMEOUT,
+        });
+    }
+
+    fn show_notification(&mut self, ui: &mut egui::Ui, now: Instant) {
+        let Some(notice) = &self.notification else {
+            return;
+        };
+        if now >= notice.expires {
+            self.notification = None;
+            return;
+        }
+        let dismissed = ui
+            .horizontal_wrapped(|ui| {
+                let clicked = ui.small_button("Dismiss").clicked();
+                ui.label(&notice.message);
+                clicked
+            })
+            .inner;
+        if dismissed {
+            self.notification = None;
+        } else {
+            // Reuse the same absolute deadline across playback frames.
+            ui.ctx().request_repaint_after(notice.expires - now);
+        }
+    }
+
     fn reset_playback(&mut self, playback: PlaybackState) {
+        self.notification = None;
+        self.failure = None;
         self.playback = playback;
         self.controls_hidden = false;
         self.controls_deadline = None;
@@ -582,7 +639,9 @@ impl eframe::App for PlayerWindow<'_> {
             self.selecting = false;
             match response {
                 PlayerResponse::Selection(error) => {
-                    self.status = error.map(|error| error.to_string());
+                    if let Some(error) = error {
+                        self.notify(error.to_string());
+                    }
                 }
                 PlayerResponse::ExternalTrack(kind, file) => {
                     if self.playback.can_control()
@@ -590,7 +649,7 @@ impl eframe::App for PlayerWindow<'_> {
                     {
                         match render.add_external_track(kind, file) {
                             Ok(()) => self.adding_track = true,
-                            Err(error) => self.status = Some(error.to_string()),
+                            Err(error) => self.notify(error.to_string()),
                         }
                     }
                 }
@@ -601,10 +660,10 @@ impl eframe::App for PlayerWindow<'_> {
                         .map(|render| render.load(media, self.playback == PlaybackState::Paused))
                     {
                         Some(Ok(())) => self.loading_video = true,
-                        Some(Err(error)) => self.status = Some(error.to_string()),
+                        Some(Err(error)) => self.notify(error.to_string()),
                         None => {
                             self.reset_playback(PlaybackState::Error);
-                            self.status = Some("The video renderer is unavailable.".to_owned());
+                            self.failure = Some("The video renderer is unavailable.".to_owned());
                         }
                     }
                 }
@@ -626,10 +685,9 @@ impl eframe::App for PlayerWindow<'_> {
                     match result {
                         Ok(()) => {
                             self.reset_playback(PlaybackState::Loading);
-                            self.status = None;
                         }
                         Err(error) => {
-                            self.status = Some(format!("Could not open the video: {error}"));
+                            self.notify(format!("Could not open the video: {error}"));
                         }
                     }
                 }
@@ -661,8 +719,7 @@ impl eframe::App for PlayerWindow<'_> {
                         match result {
                             Ok(()) => self.show_notice(notice),
                             Err(error) => {
-                                self.status =
-                                    Some(format!("Could not open the {description}: {error}"));
+                                self.notify(format!("Could not open the {description}: {error}"));
                             }
                         }
                     }
@@ -679,15 +736,14 @@ impl eframe::App for PlayerWindow<'_> {
                     }
                 }
                 Ok(Event::CommandFailed(error)) => {
-                    self.status = Some(format!("Playback command failed: {error}"));
+                    self.notify(format!("Playback command failed: {error}"));
                 }
                 Ok(Event::PlaybackError(error)) => {
                     self.reset_playback(PlaybackState::Error);
-                    self.status = Some(format!("Playback failed: {error}"));
+                    self.failure = Some(format!("Playback failed: {error}"));
                 }
                 Ok(Event::FileEnded) => {
                     self.reset_playback(PlaybackState::Ended);
-                    self.status = None;
                 }
                 Ok(Event::Shutdown) => {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -765,8 +821,7 @@ impl eframe::App for PlayerWindow<'_> {
             && !self.selecting
             && !self.loading_video
             && !self.adding_track
-            && !popup_open
-            && self.status.is_none();
+            && !popup_open;
         self.controls_deadline =
             controls_deadline(self.controls_deadline, now, auto_hide, input_active);
         let automatically_hidden = self
@@ -781,12 +836,12 @@ impl eframe::App for PlayerWindow<'_> {
         }
         let hide_playback_controls = (self.controls_hidden || automatically_hidden)
             && !self.selecting
-            && !self.loading_video
-            && self.status.is_none();
+            && !self.loading_video;
         let playback_active = self.playback.can_control();
         self.observe_position(ui.ctx(), playback_active && !hide_playback_controls);
         if playback_active && hide_playback_controls {
-            self.update_video_cursor(ui, popup_open);
+            self.show_notification(ui, now);
+            self.update_video_cursor(ui, popup_open || self.notification.is_some());
             if scrolled {
                 self.volume_wheel(ui, popup_open);
             }
@@ -805,10 +860,11 @@ impl eframe::App for PlayerWindow<'_> {
             if self.loading_video || self.playback == PlaybackState::Loading {
                 ui.label("Loading video…");
             }
-            if let Some(status) = &self.status {
-                ui.label(status);
+            if let Some(failure) = &self.failure {
+                ui.label(failure);
             }
         });
+        self.show_notification(ui, now);
         if self.playback.can_control() {
             let controls = ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -884,7 +940,7 @@ impl eframe::App for PlayerWindow<'_> {
     }
 }
 
-fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
+fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack], active: Selection) -> Option<i64> {
     let height = (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
     let mut selection = None;
     egui::ScrollArea::vertical()
@@ -897,7 +953,10 @@ fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack]) -> Option<i64> {
                     label.push_str(" · ");
                     label.push_str(language);
                 }
-                if ui.selectable_label(track.selected, label).clicked() {
+                if ui
+                    .selectable_label(active == Selection::Track(track.id), label)
+                    .clicked()
+                {
                     selection = Some(track.id);
                 }
             }
@@ -1073,6 +1132,86 @@ mod tests {
             source: egui::MouseWheelSource::Unknown,
             modifiers,
         }
+    }
+
+    #[test]
+    fn failed_selection_does_not_pin_controls_or_replace_playback_failure() -> io::Result<()> {
+        use eframe::App;
+
+        let (control, _peer) = protocol::control_socket_pair()?;
+        let (sender, responses) = mpsc::sync_channel(1);
+        let mut window = PlayerWindow {
+            render: None,
+            playback: PlaybackState::Playing,
+            paused: false,
+            fullscreen: false,
+            controls_hidden: false,
+            controls_deadline: None,
+            control: control.as_fd(),
+            responses,
+            selecting: true,
+            loading_video: false,
+            adding_track: false,
+            subtitle_delay_ms: 0,
+            failure: None,
+            notification: None,
+            decoder: None,
+            speed: DEFAULT_SPEED,
+            volume_scroll: 0.0,
+            position: None,
+            duration: None,
+            scrub: None,
+            playback_error: &RefCell::new(None),
+            paint_error: Arc::new(OnceLock::new()),
+            video_paint: Arc::new(CallbackFn::new(|_, _| {})),
+        };
+        let context = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |window: &mut PlayerWindow<'_>, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            context
+                .run_ui(input, |ui| {
+                    window.logic(ui.ctx(), &mut frame);
+                    window.ui(ui, &mut frame);
+                })
+                .drop_without_applying_deltas();
+        };
+
+        sender
+            .send(PlayerResponse::Selection(Some(
+                SelectionError::FileUnavailable,
+            )))
+            .map_err(io::Error::other)?;
+        draw(&mut window, vec![]);
+        assert!(window.notification.is_some() && window.controls_deadline.is_some());
+
+        window.position = Some(1.0);
+        draw(
+            &mut window,
+            vec![egui::Event::Key {
+                key: Key::H,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(window.controls_hidden && window.notification.is_none());
+        assert!(window.position.is_none());
+
+        window.reset_playback(PlaybackState::Error);
+        window.failure = Some("Playback failed".into());
+        window.notification = Some(Notification {
+            message: "Selection failed".into(),
+            expires: Instant::now(),
+        });
+        draw(&mut window, vec![]);
+        assert!(window.notification.is_none());
+        assert_eq!(window.failure.as_deref(), Some("Playback failed"));
+        Ok(())
     }
 
     #[test]

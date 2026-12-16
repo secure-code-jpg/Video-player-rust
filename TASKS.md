@@ -865,7 +865,18 @@ Enable audio pitch correction by default.
 | Remote subtitles | No           | No       |
 | Embedded fonts   | No           | No       |
 
-The launcher and worker transport enforce a 16 MiB size check on the external descriptor at handoff. The worker retains up to four external subtitle files per video. The menu examines up to 64 stream entries, exposes subtitle IDs and short language tags, and resets on each new video. Installed playback verification remains open.
+The launcher and worker enforce the 16 MiB limit on external subtitle files at handoff. The worker retains up to four external audio files and four external subtitle files per video.
+
+The menus scan at most 64 stream entries and keep the supported stream selected
+by each successful external add. Additional streams from a multi-stream file
+appear only within the scanned entries. Active IDs come from libmpv's `aid`
+and `sid` properties. Only an explicit `sid=no` marks subtitles off.
+
+A headless Wayland test with 64- and 84-stream MKVs confirmed that four audio
+and four subtitle additions remained selectable. A 96-stream M4A did not
+hide a later audio addition with ID 100. Switching back to earlier tracks,
+turning subtitles off, rejecting a fifth file of each type and replacing
+the video all passed. Installed playback verification remains open.
 
 Do not attempt to sanitise subtitle formats with custom parsers. Treat all subtitle content as untrusted and parse it only inside the restricted player.
 
@@ -893,6 +904,10 @@ full-resolution upscaling pass. The installed playback and long-session measurem
 are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## **Phase 17 — Security verification**
+
+The [installed release checks for `a2e65ab`](docs/installed-security-verification.md)
+separate the tested bundle from the policy fixture and list remaining checks.
+The wider phase remains open.
 
 - [ ] **T206.** Test both processes for unauthorised filesystem access, network access, D-Bus access and inherited descriptor leakage.
 

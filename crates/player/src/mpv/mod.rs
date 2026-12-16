@@ -4,7 +4,7 @@ mod ffi;
 mod tracks;
 
 pub(crate) use ffi::{Action, Decoder, Event, GlResolver, PlaybackNotice, Wakeup, WindowContext};
-pub(crate) use tracks::{MediaTrack, TrackKind, TrackList};
+pub(crate) use tracks::{MediaTrack, Selection, TrackKind, TrackList};
 
 use std::{
     ffi::{CStr, c_void},
@@ -15,6 +15,7 @@ use std::{
 
 // Keep decoder checks disjoint from menu request IDs, even across replacements.
 const VIDEO_QUERY_BASE: u64 = 1 << 63;
+const MAX_EXTERNAL_TRACKS_PER_KIND: usize = 4;
 const PRIMARY_FORMATS: &CStr = c"format_whitelist=[mov,matroska]";
 const AUDIO_FORMATS: &CStr = c"format_whitelist=[mov,aac,mp3,flac]";
 const SUBTITLE_FORMATS: &CStr = c"format_whitelist=[ass,srt]";

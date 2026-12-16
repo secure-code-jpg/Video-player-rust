@@ -1,10 +1,10 @@
-//! On-demand track metadata. Only an open menu can submit a batch.
+//! Bounded menu scans and one selected track per authorized external file.
 #![forbid(unsafe_code)]
 
 use super::AUDIO_DECODERS;
 
 const MAX_TRACKS_SCANNED: i64 = 64;
-// Six scalar properties per track. Leave room in the 64-event UI pass for
+// Five scalar properties per track. Leave room in the 64-event UI pass for
 // playback events and never fetch a whole node containing arbitrary tags.
 const BATCH_SIZE: usize = 8;
 const FIRST_BATCH_SIZE: usize = 3;
@@ -20,13 +20,37 @@ pub(crate) struct MediaTrack {
     pub(crate) id: i64,
     pub(crate) language: Option<String>,
     pub(crate) external: bool,
-    pub(crate) selected: bool,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) enum Selection {
+    #[default]
+    Unknown,
+    Off,
+    Track(i64),
+}
+
+impl Selection {
+    // mpv returns the active ID or the literal "no" for aid/sid. An
+    // unavailable or malformed property must never turn on the Off check.
+    fn from_mpv(value: Value<'_>) -> Self {
+        match value {
+            Value::Text(b"no") => Self::Off,
+            Value::Text(bytes) if bytes.len() <= 19 => std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|id| *id > 0)
+                .map_or(Self::Unknown, Self::Track),
+            _ => Self::Unknown,
+        }
+    }
 }
 
 pub(crate) enum TrackList<'a> {
     Unavailable,
     Available {
         tracks: &'a [MediaTrack],
+        selection: Selection,
         complete: bool,
     },
 }
@@ -38,12 +62,12 @@ pub(super) enum Field {
     Id,
     Language,
     External,
-    Selected,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Request {
     Count,
+    Selection(TrackKind),
     Track(usize, Field),
 }
 
@@ -82,26 +106,99 @@ impl Row {
             (Field::Id, Value::Integer(id)) => self.track.id = id,
             (Field::Language, Value::Text(tag)) => self.track.language = track_language(tag),
             (Field::External, Value::Flag(flag)) => self.track.external = flag,
-            (Field::Selected, Value::Flag(flag)) => self.track.selected = flag,
             _ => {}
         }
     }
 }
 
-const FIELDS: [Field; 6] = [
+const FIELDS: [Field; 5] = [
     Field::Type,
     Field::Codec,
     Field::Id,
     Field::Language,
     Field::External,
-    Field::Selected,
 ];
 
-// One bit per reply. Slot zero is reserved for the count. All other slots
-// describe one scalar in row order, independent of libmpv's delivery order.
+// The add command selects the first matching stream. Snapshot exactly that
+// stream before allowing another add, selection or replacement. Normal scans
+// can still list other streams from the same container within the first 64.
+pub(super) struct AddedTrack {
+    pub(super) kind: TrackKind,
+    row: Row,
+    remaining: u8,
+}
+
+impl AddedTrack {
+    // Menu batches start at 64. Only one add can be in flight and it owns
+    // these IDs until every accepted request has replied, even after EOF.
+    const BASE: u64 = 16;
+
+    pub(super) fn owns(id: u64) -> bool {
+        (Self::BASE..Self::BASE + FIELDS.len() as u64).contains(&id)
+    }
+
+    pub(super) fn start(kind: TrackKind, mut submit: impl FnMut(u64, Field) -> bool) -> Self {
+        let mut remaining = 0;
+        for (slot, field) in FIELDS.into_iter().enumerate() {
+            if submit(Self::BASE + slot as u64, field) {
+                remaining |= 1 << slot;
+            }
+        }
+        Self {
+            kind,
+            row: Row::default(),
+            remaining,
+        }
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        self.remaining == 0
+    }
+
+    pub(super) fn reply(&mut self, id: u64, value: Value<'_>) {
+        if !Self::owns(id) {
+            return;
+        }
+        let slot = id - Self::BASE;
+        if self.remaining & (1 << slot) != 0 {
+            self.remaining &= !(1 << slot);
+            self.row.set(FIELDS[slot as usize], value);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Menu {
+    rows: Vec<MediaTrack>,
+    saved: usize,
+    selection: Selection,
+}
+
+impl Menu {
+    fn invalidate(&mut self) {
+        self.rows.truncate(self.saved);
+        self.selection = Selection::Unknown;
+    }
+
+    fn insert(&mut self, track: MediaTrack) {
+        if !self.rows[..self.saved]
+            .iter()
+            .any(|saved| saved.id == track.id)
+        {
+            self.rows.push(track);
+        }
+    }
+}
+
+// The first three slots hold count, aid and sid. The rest describe rows.
+const HEADER: usize = 3;
 const SLOTS: u64 = u64::BITS as u64;
-const _: () =
-    assert!(FIRST_BATCH_SIZE <= BATCH_SIZE && BATCH_SIZE * FIELDS.len() < u64::BITS as usize);
+const _: () = assert!(
+    FIELDS.len() <= u8::BITS as usize
+        && AddedTrack::BASE + FIELDS.len() as u64 <= SLOTS
+        && FIRST_BATCH_SIZE <= BATCH_SIZE
+        && HEADER + BATCH_SIZE * FIELDS.len() <= u64::BITS as usize
+);
 
 #[derive(Default)]
 enum State {
@@ -121,18 +218,47 @@ pub(super) struct TrackCache {
     base: u64,
     outstanding: u64,
     batch: Vec<Row>,
-    audio: Vec<MediaTrack>,
-    subtitles: Vec<MediaTrack>,
+    audio: Menu,
+    subtitles: Menu,
 }
 
 impl TrackCache {
+    pub(super) fn reset(&mut self) {
+        self.audio.saved = 0;
+        self.subtitles.saved = 0;
+        self.invalidate();
+    }
+
+    pub(super) fn remember(&mut self, added: AddedTrack) {
+        if !added.complete() {
+            return;
+        }
+        let row = added.row;
+        if !row.track.external
+            || row.kind != Some(added.kind)
+            || row.codec != row.kind
+            || row.track.id <= 0
+        {
+            return;
+        }
+        let menu = match added.kind {
+            TrackKind::Audio => &mut self.audio,
+            TrackKind::Subtitle => &mut self.subtitles,
+        };
+        menu.invalidate();
+        if menu.saved < super::MAX_EXTERNAL_TRACKS_PER_KIND {
+            menu.insert(row.track);
+            menu.saved = menu.rows.len();
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
-        // Drop the video's metadata immediately. Retain only the bit mask of
-        // reserved replies so repeated invalidations cannot pile up requests.
+        // Keep authorized selections across menu refreshes. Drain old replies
+        // before another scan so invalidations cannot pile up requests.
         self.state = State::Dirty;
         self.batch.clear();
-        self.audio.clear();
-        self.subtitles.clear();
+        self.audio.invalidate();
+        self.subtitles.invalidate();
     }
 
     pub(super) fn menu(
@@ -150,12 +276,13 @@ impl TrackCache {
         if matches!(self.state, State::Unavailable) {
             return TrackList::Unavailable;
         }
-        let tracks = match kind {
+        let menu = match kind {
             TrackKind::Audio => &self.audio,
             TrackKind::Subtitle => &self.subtitles,
         };
         TrackList::Available {
-            tracks,
+            tracks: &menu.rows,
+            selection: menu.selection,
             complete: matches!(self.state, State::Ready),
         }
     }
@@ -174,10 +301,17 @@ impl TrackCache {
         self.base = base;
         let (next, size) = match self.state {
             State::Dirty => {
-                if !submit(base, Request::Count) {
-                    return false;
+                let header = [
+                    Request::Count,
+                    Request::Selection(TrackKind::Audio),
+                    Request::Selection(TrackKind::Subtitle),
+                ];
+                for (slot, request) in header.into_iter().enumerate() {
+                    if !submit(base + slot as u64, request) {
+                        return false;
+                    }
+                    self.outstanding |= 1 << slot;
                 }
-                self.outstanding = 1;
                 self.state = State::Reading {
                     next: 0,
                     count: None,
@@ -195,7 +329,7 @@ impl TrackCache {
         self.batch.resize_with(size, Row::default);
         for row in 0..size {
             for (column, field) in FIELDS.into_iter().enumerate() {
-                let slot = 1 + row * FIELDS.len() + column;
+                let slot = HEADER + row * FIELDS.len() + column;
                 if !submit(base + slot as u64, Request::Track(next + row, field)) {
                     return false;
                 }
@@ -232,8 +366,12 @@ impl TrackCache {
                 self.state = State::Unavailable;
                 return;
             }
+        } else if slot == 1 {
+            self.audio.selection = Selection::from_mpv(value);
+        } else if slot == 2 {
+            self.subtitles.selection = Selection::from_mpv(value);
         } else {
-            let field = slot as usize - 1;
+            let field = slot as usize - HEADER;
             self.batch[field / FIELDS.len()].set(FIELDS[field % FIELDS.len()], value);
         }
         if self.outstanding == 0
@@ -250,8 +388,8 @@ impl TrackCache {
                 continue;
             }
             match row.kind {
-                Some(TrackKind::Audio) => self.audio.push(row.track),
-                Some(TrackKind::Subtitle) => self.subtitles.push(row.track),
+                Some(TrackKind::Audio) => self.audio.insert(row.track),
+                Some(TrackKind::Subtitle) => self.subtitles.insert(row.track),
                 None => {}
             }
         }
@@ -300,7 +438,7 @@ mod tests {
                 Request::Track(_, Field::Type) => Value::Text(b"audio"),
                 Request::Track(_, Field::Codec) => Value::Text(b"aac"),
                 Request::Track(index, Field::Id) => Value::Integer(index as i64 + 1),
-                Request::Track(0, Field::Selected) => Value::Flag(true),
+                Request::Selection(TrackKind::Audio) => Value::Text(b"1"),
                 _ => Value::Unavailable,
             };
             cache.reply(id, value);
@@ -326,19 +464,92 @@ mod tests {
             assert_eq!(cache.outstanding, 0);
         }
         assert!(matches!(cache.state, State::Ready));
-        assert_eq!(cache.audio.len(), 64);
-        for (index, track) in cache.audio.iter().enumerate() {
+        assert_eq!(cache.audio.rows.len(), 64);
+        assert_eq!(cache.audio.selection, Selection::Track(1));
+        for (index, track) in cache.audio.rows.iter().enumerate() {
             assert_eq!(track.id, index as i64 + 1);
-            assert_eq!(track.selected, index == 0);
             assert!(track.language.is_none() && !track.external);
         }
         assert!(matches!(
             cache.menu(TrackKind::Subtitle, |_, _| panic!("cache miss")),
             TrackList::Available {
                 tracks: [],
-                complete: true
+                complete: true,
+                ..
             }
         ));
+    }
+
+    #[test]
+    fn external_choices_survive_full_scans_without_duplicates_or_crossing_files() {
+        let mut cache = TrackCache::default();
+        for track_id in [2, 3, 4, 100, 101] {
+            let mut fields = Vec::new();
+            let mut added = AddedTrack::start(TrackKind::Audio, |id, field| {
+                fields.push((id, field));
+                true
+            });
+            assert_eq!(fields.len(), 5);
+            for (id, field) in fields.into_iter().rev() {
+                let value = match field {
+                    Field::Type => Value::Text(b"audio"),
+                    Field::Codec => Value::Text(b"aac"),
+                    Field::Id => Value::Integer(track_id),
+                    Field::External => Value::Flag(true),
+                    Field::Language => Value::Unavailable,
+                };
+                added.reply(id, value);
+            }
+            cache.remember(added);
+        }
+        for _ in 0..2 {
+            cache.invalidate();
+            for _ in 0..=MAX_TRACKS_SCANNED {
+                let requests = open(&mut cache);
+                if requests.is_empty() {
+                    break;
+                }
+                answer(&mut cache, &requests, 200);
+            }
+            assert!(matches!(cache.state, State::Ready));
+            // IDs 2, 3 and 4 also appeared in the scan. Only ID 100 is extra.
+            assert_eq!(cache.audio.rows.len(), 65);
+            let external: Vec<_> = cache
+                .audio
+                .rows
+                .iter()
+                .filter(|t| t.external)
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(external, [2, 3, 4, 100]);
+        }
+        cache.reset();
+        assert!(cache.audio.rows.is_empty());
+        assert_eq!(cache.audio.selection, Selection::Unknown);
+    }
+
+    #[test]
+    fn subtitle_off_requires_an_explicit_native_no() {
+        let mut cache = TrackCache::default();
+        for (value, expected) in [
+            (Value::Text(b"83"), Selection::Track(83)),
+            (Value::Text(b"no"), Selection::Off),
+            (Value::Unavailable, Selection::Unknown),
+            (Value::Text(b"0"), Selection::Unknown),
+        ] {
+            cache.invalidate();
+            let mut requests = open(&mut cache);
+            let Some(index) = requests.iter().position(|(_, request)| {
+                matches!(request, Request::Selection(TrackKind::Subtitle))
+            }) else {
+                panic!("missing sid request");
+            };
+            let (id, _) = requests.remove(index);
+            cache.reply(id, value);
+            answer(&mut cache, &requests, 84);
+            assert!(cache.subtitles.rows.is_empty());
+            assert_eq!(cache.subtitles.selection, expected);
+        }
     }
 
     #[test]
@@ -346,23 +557,23 @@ mod tests {
         let mut cache = TrackCache::default();
         let first = open(&mut cache);
         answer(&mut cache, &first, 64);
-        assert_eq!(cache.audio.len(), 3);
+        assert_eq!(cache.audio.rows.len(), 3);
         let old = open(&mut cache);
         answer(&mut cache, &old[..4], 64);
         for _ in 0..3 {
             cache.invalidate();
-            assert!(cache.audio.is_empty() && cache.batch.is_empty());
+            assert!(cache.audio.rows.is_empty() && cache.batch.is_empty());
             assert!(open(&mut cache).is_empty());
         }
         answer(&mut cache, &old, 64);
         assert_eq!(cache.outstanding, 0);
-        assert!(cache.audio.is_empty());
+        assert!(cache.audio.rows.is_empty());
         let new = open(&mut cache);
         answer(&mut cache, &first, 64);
         answer(&mut cache, &new, 1);
-        assert_eq!(cache.audio.len(), 1);
+        assert_eq!(cache.audio.rows.len(), 1);
         cache.invalidate();
-        assert!(cache.audio.is_empty() && cache.subtitles.is_empty());
+        assert!(cache.audio.rows.is_empty() && cache.subtitles.rows.is_empty());
         assert!(matches!(cache.state, State::Dirty));
     }
 
@@ -379,15 +590,16 @@ mod tests {
                 Request::Track(_, Field::Id) => Value::Integer(3),
                 Request::Track(_, Field::Language) => Value::Text(b"en-GB"),
                 Request::Track(_, Field::External) => Value::Flag(true),
-                Request::Track(_, Field::Selected) => Value::Unavailable,
+                Request::Selection(_) => Value::Unavailable,
             };
             cache.reply(id, value);
         }
-        assert!(cache.audio.is_empty());
-        assert_eq!(cache.subtitles.len(), 1);
-        let track = &cache.subtitles[0];
+        assert!(cache.audio.rows.is_empty());
+        assert_eq!(cache.subtitles.rows.len(), 1);
+        let track = &cache.subtitles.rows[0];
         assert_eq!(track.language.as_deref(), Some("en-GB"));
-        assert!(track.external && !track.selected);
+        assert!(track.external);
+        assert_eq!(cache.subtitles.selection, Selection::Unknown);
     }
 
     #[test]
