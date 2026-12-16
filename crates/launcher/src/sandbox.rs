@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use launcher::chooser::{Chooser, SelectionKind};
+use launcher::chooser::{Chooser, SelectionKind, open_video};
 use protocol::{Incoming, Message, SelectionError, Sender};
 use zbus::{
     Address, Connection, Fd, Variant,
@@ -155,7 +155,7 @@ async fn connect() -> Result<Connection, Error> {
         .await?)
 }
 
-pub(crate) async fn run() -> Result<(), Error> {
+pub(crate) async fn run(video: Option<&Path>) -> Result<(), Error> {
     let runtime = SharedRuntime::current().map_err(Error::Runtime)?;
     let connection = connect().await?;
     let portal = FlatpakProxy::builder(&connection)
@@ -176,7 +176,7 @@ pub(crate) async fn run() -> Result<(), Error> {
     };
     drop(worker_control);
 
-    match supervise_worker(&mut signals, pid, control, &connection, &runtime).await {
+    match supervise_worker(&mut signals, pid, control, &connection, &runtime, video).await {
         Ok(WorkerOutcome::Exited(status)) => status,
         Ok(WorkerOutcome::Closing) => {
             exit_result(stop_player(&portal, &mut signals, pid, &runtime).await?)
@@ -208,6 +208,7 @@ async fn supervise_worker(
     control: OwnedFd,
     connection: &Connection,
     runtime: &SharedRuntime,
+    video: Option<&Path>,
 ) -> Result<WorkerOutcome, Error> {
     let control = AsyncIo::new(runtime, File::from(control)).map_err(Error::ControlSocket)?;
     let mut exit = pin!(wait_for_exit(signals, pid));
@@ -253,6 +254,15 @@ async fn supervise_worker(
             }
         }
         Err(error) => return Err(error),
+    }
+    if let Some(path) = video {
+        send_selection(
+            &control,
+            runtime,
+            SelectionKind::Video,
+            open_video(path).map(Some),
+        )
+        .await?;
     }
     let mut requests = pin!(serve_requests(&control, runtime, async |kind| {
         let mut chooser = Chooser::new(connection, runtime).await?;
@@ -323,31 +333,36 @@ async fn serve_requests(
         let Some(picked) = picked else {
             return Ok(WorkerOutcome::Closing);
         };
-        let (reply, descriptor) = match picked {
-            Ok(Some(descriptor)) => match kind {
-                SelectionKind::Video => (Message::VideoDescriptor, Some(descriptor)),
-                SelectionKind::Subtitle => (Message::SubtitleDescriptor, Some(descriptor)),
-                SelectionKind::Audio => (Message::AudioDescriptor, Some(descriptor)),
-            },
-            Ok(None) => (Message::SelectionCancelled, None),
-            Err(error) => (Message::SelectionFailed(error), None),
-        };
-        runtime
-            .timeout(
-                CONTROL_SEND_TIMEOUT,
-                control.write_with(|socket| {
-                    protocol::send_control(
-                        socket,
-                        reply.clone(),
-                        descriptor.as_ref().map(AsFd::as_fd),
-                    )
-                }),
-            )
-            .await
-            .map_err(|_| Error::ControlSocket(io::ErrorKind::TimedOut.into()))?
-            .map_err(Error::ControlSocket)?;
+        send_selection(control, runtime, kind, picked).await?;
     }
     Ok(WorkerOutcome::Closing)
+}
+
+async fn send_selection(
+    control: &AsyncIo<File, Shared>,
+    runtime: &SharedRuntime,
+    kind: SelectionKind,
+    picked: Result<Option<OwnedFd>, SelectionError>,
+) -> Result<(), Error> {
+    let (reply, descriptor) = match picked {
+        Ok(Some(descriptor)) => match kind {
+            SelectionKind::Video => (Message::VideoDescriptor, Some(descriptor)),
+            SelectionKind::Subtitle => (Message::SubtitleDescriptor, Some(descriptor)),
+            SelectionKind::Audio => (Message::AudioDescriptor, Some(descriptor)),
+        },
+        Ok(None) => (Message::SelectionCancelled, None),
+        Err(error) => (Message::SelectionFailed(error), None),
+    };
+    runtime
+        .timeout(
+            CONTROL_SEND_TIMEOUT,
+            control.write_with(|socket| {
+                protocol::send_control(socket, reply.clone(), descriptor.as_ref().map(AsFd::as_fd))
+            }),
+        )
+        .await
+        .map_err(|_| Error::ControlSocket(io::ErrorKind::TimedOut.into()))?
+        .map_err(Error::ControlSocket)
 }
 
 fn confirm_worker_ready(incoming: Option<Incoming>) -> Result<(), Error> {
@@ -523,15 +538,38 @@ mod tests {
             assert_eq!(pid, 42);
             protocol::send_control(&worker, Message::Ready, None).unwrap();
             protocol::send_control(&worker, Message::Closing, None).unwrap();
+            let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
             let outcome = runtime
                 .timeout(
                     Duration::from_secs(2),
-                    supervise_worker(&mut signals, pid, control, &connection, &runtime),
+                    supervise_worker(
+                        &mut signals,
+                        pid,
+                        control,
+                        &connection,
+                        &runtime,
+                        Some(&video),
+                    ),
                 )
                 .await
                 .unwrap()
                 .unwrap();
             assert!(matches!(outcome, WorkerOutcome::Closing));
+            // No chooser request was sent. Startup delivers the forwarded file once.
+            let Some(Incoming::Video(fd)) =
+                protocol::receive_control(&worker, Sender::Launcher).unwrap()
+            else {
+                panic!("Expected the startup video");
+            };
+            use std::io::Read;
+            let mut contents = String::new();
+            File::from(fd).read_to_string(&mut contents).unwrap();
+            assert_eq!(contents, include_str!("../Cargo.toml"));
+            assert!(
+                protocol::receive_control(&worker, Sender::Launcher)
+                    .unwrap()
+                    .is_none()
+            );
             assert_eq!(
                 stop_player(&portal, &mut signals, pid, &runtime)
                     .await
