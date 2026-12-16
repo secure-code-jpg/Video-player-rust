@@ -8,6 +8,19 @@
 | Media, subtitles and worker IPC | Untrusted input, with fixed message types, bounded reads and no arbitrary playback commands |
 | Graphics, display and audio interfaces | Required worker access that exposes driver and protocol attack surface |
 
-Protect user files, privacy and system availability. Validate each descriptor at the receiving boundary. The sandboxed worker is reused within an app session. A compromise of that worker can persist across later file selections in the same session. Test that the worker cannot reopen media for writing, obtain unrelated host files, use network access or reach unrestricted D-Bus services. Verify cleanup on normal exit and failure.
+Protect user files, privacy and system availability. Validate each descriptor at the receiving boundary. Test that the worker cannot reopen media for writing, obtain unrelated host files, use network access or reach unrestricted D-Bus services. Verify cleanup on normal exit and failure.
 
-Residual risks include GPU driver vulnerabilities, resource exhaustion, possible recording via the PulseAudio socket, and deceptive controls drawn by a compromised player. The installed Flatpak must be tested before security claims are made.
+## Residual risks
+
+- **Worker reuse.** The [installed tests](docs/installed-security-verification.md)
+  observed the same worker PID across video replacement and failed loads. The
+  player released old media descriptors. A compromised worker could still keep
+  data or affect later selections. Close the whole app and relaunch it to start
+  a new worker when moving between trust domains.
+- **Audio capture.** A probe in the nested sandbox read the monitor of a private
+  PulseAudio null sink. The sound permission can allow recording, even when
+  the player only requests playback. Available sources and recording controls
+  depend on the desktop audio server. No physical microphone was tested.
+- **Shared interfaces.** A compromised worker can draw deceptive controls and
+  interact with the display, audio server and graphics drivers. The 2 GiB data
+  limit leaves shared mappings and GPU allocations outside the ceiling.

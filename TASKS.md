@@ -905,6 +905,10 @@ are tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 ## **Phase 17 — Security verification**
 
+The [installed release checks for `a2e65ab`](docs/installed-security-verification.md)
+separate the tested bundle from the policy fixture and list remaining checks.
+The wider phase remains open.
+
 - [ ] **T206.** Test both processes for unauthorised filesystem access, network access, D-Bus access and inherited descriptor leakage.
 
 - [ ] **T207.** Test malformed media, malformed subtitles, invalid URIs, hostile IPC messages and unsupported containers.

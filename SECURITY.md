@@ -1,10 +1,15 @@
 # Security architecture
 
-The launcher is the trusted process. It calls the FileChooser portal, validate local file URIs, open authorized files read-only, and transfer only approved descriptors. It supervises the player in a nested Flatpak sandbox. The player can reuse that sandbox for replacing media.
+The launcher is the trusted process. It calls the FileChooser portal, validates local file URIs, opens authorized files read-only, and transfers only approved descriptors. It supervises the player in a nested Flatpak sandbox. The player reuses that sandbox when replacing media.
 
 The player handles untrusted media and subtitles through libmpv. It receives narrowly scoped IPC, display, audio and rendering access. Its intended policy excludes networking, unrestricted filesystem and D-Bus access, user scripts, plugins and persistent playback state.
 
-Release requires tests of the installed Flatpak, including descriptor write isolation, sandbox permissions and cleanup after worker failure. See [THREAT_MODEL.md](THREAT_MODEL.md) for the trust boundaries and residual risks.
+Release requires installed tests of write isolation, effective permissions
+and cleanup after worker failure. The [security report](docs/installed-security-verification.md) records the
+tested bundle, runtime, isolation checks and open release checks for `a2e65ab`.
+The worker sandbox could record a synthetic PulseAudio monitor. Treat the sound
+socket as potentially granting capture access. See [THREAT_MODEL.md](THREAT_MODEL.md)
+for the trust boundaries and residual risks.
 
 ## Resource ownership
 
@@ -25,7 +30,7 @@ and GPU memory can therefore exceed it.
 
 The launcher passes the worker one connected Unix sequenced-packet socket. It expects a versioned `Ready` packet during startup. Both endpoints have two-second send and receive deadlines. A full queue or idle receive returns a bounded error.
 
-The receiver checks message direction and accepts file descriptors only with a video, audio or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Before Ready, the worker applies Landlock restrictions on writes, truncation, creation, deletion, renames, hard links and device ioctls. The Flatpak-provided DRM devices retain their write and ioctl access. `/dev/null` retains write access. Landlock ABI 5 or later is required and the worker exits if the kernel cannot enforce the policy. The expanded policy still needs verification inside the installed Flatpak.
+The receiver checks message direction and accepts file descriptors only with a video, audio or subtitle descriptor message sent by the launcher. Each accepted descriptor has close-on-exec set by the kernel and must be a readable, read-only regular file. Before Ready, the worker applies Landlock restrictions on writes, truncation, creation, deletion, renames, hard links and device ioctls. The Flatpak-provided DRM devices retain their write and ioctl access. `/dev/null` retains write access. Landlock ABI 5 or later is required and the worker exits if the kernel cannot enforce the policy.
 
 On startup failure, the launcher closes the control socket and gives the worker time to exit. If the worker stays alive, the launcher asks the Flatpak portal to kill the process group. [Installed shutdown and isolation checks](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/48524342170)
 
@@ -51,4 +56,5 @@ calls require the original context and thread. The idle transition applies
 libmpv's pending teardown through its skip-rendering mode, which releases
 video resources without presenting another frame. The renderer is destroyed
 before the core, and the core is joined before dropping descriptors still
-referenced by it.
+referenced by it. If the owner thread or EGL context check fails at teardown,
+the worker invalidates the paint target and leaves cleanup to process exit.
