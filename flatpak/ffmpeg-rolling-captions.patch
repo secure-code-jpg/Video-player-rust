@@ -8,7 +8,7 @@
  #include "libavutil/bprint.h"
  #include "libavutil/intreadwrite.h"
  
-@@ -126,6 +127,130 @@
+@@ -126,6 +127,193 @@
      return 0;
  }
  
@@ -136,14 +136,78 @@
 +        subs[--q->nb_subs] = NULL;
 +}
 +
++// Some YouTube exports put each line in a separate SRT packet. While
++// line 2 is visible, line 3 replaces line 1. Recognize that staggered
++// timing without requiring any repeated text.
++static int pair_staggered_captions(FFDemuxSubtitlesQueue *q)
++{
++    AVPacket **subs = q->subs;
++    int start = 0, written = 0;
++
++    while (start < q->nb_subs) {
++        Caption lines;
++        int end = start, overlaps = 0;
++
++        // Keep multi-line and positioned cues separate. Ignore small
++        // timestamp overlaps and restart after a long pause (milliseconds).
++        while (end < q->nb_subs && caption_lines(subs[end], &lines) == 1) {
++            if (end > start) {
++                const AVPacket *prev = subs[end - 1];
++                int64_t gap = subs[end]->pts - (prev->pts + prev->duration);
++
++                if (subs[end]->pts <= prev->pts || gap >= 3000)
++                    break;
++                if (gap < -20)
++                    overlaps++;
++            }
++            end++;
++        }
++
++        // Require frequent overlaps so a stray overlap in ordinary
++        // dialogue doesn't change the timing of the whole conversation.
++        if (overlaps && overlaps >= (end - start) / 2) {
++            for (int i = start; i + 1 < end; i += 2) {
++                AVPacket *a = subs[i], *b = subs[i + 1];
++                int len = a->size;
++                int ret = av_grow_packet(a, 1 + b->size);
++
++                if (ret < 0)
++                    return ret;
++                a->data[len] = '\n';
++                memcpy(a->data + len + 1, b->data, b->size);
++
++                // Switch both lines at the next odd cue. Only the final
++                // pair uses the original end times. Keep an odd tail intact.
++                if (i + 2 < end)
++                    a->duration = subs[i + 2]->pts - a->pts;
++                else
++                    a->duration = FFMAX(a->duration,
++                                        b->pts + b->duration - a->pts);
++                av_packet_free(&subs[i + 1]);
++            }
++        }
++        start = end > start ? end : start + 1;
++    }
++
++    // Compact only after every allocation succeeds so error cleanup
++    // always sees each live packet exactly once.
++    for (int i = 0; i < q->nb_subs; i++)
++        if (subs[i])
++            subs[written++] = subs[i];
++    while (q->nb_subs > written)
++        subs[--q->nb_subs] = NULL;
++    return 0;
++}
++
  static int srt_read_header(AVFormatContext *s)
  {
      SRTContext *srt = s->priv_data;
-@@ -208,6 +333,7 @@
+@@ -208,6 +396,8 @@
      }
  
      ff_subtitles_queue_finalize(s, &srt->q);
 +    group_rolling_captions(&srt->q);
++    res = pair_staggered_captions(&srt->q);
  
  end:
      av_bprint_finalize(&buf, NULL);
