@@ -65,7 +65,13 @@ The Flatpak groups rolling YouTube captions in external SRT files into
 two-line blocks during playback. The original file stays unchanged.
 Embedded tracks and ASS/SSA files keep their original timing.
 
-To check this, load [rolling-captions.srt](docs/rolling-captions.srt) at
+For overlapping single-line cues, the player shows lines 1 and 2 when
+line 1 starts, then replaces both when line 3 starts. A gap of at least
+three seconds restarts pairing. In [overlapping-captions.srt](docs/overlapping-captions.srt),
+the first pair should appear at 0.360 s, the second at 6.160 s and the
+third at 11.440 s. The last line appears alone at 13.960 s.
+
+For captions with repeated text, load [rolling-captions.srt](docs/rolling-captions.srt) at
 the start of a video. Lines one and two should appear together from 0–4 s,
 then three and four from 4–8 s, then line five alone from 8–10 s. Seek
 back to 5 s to check the second pair. The two ordinary cues at 11 s and
