@@ -1,0 +1,149 @@
+--- a/libavformat/srtdec.c
++++ b/libavformat/srtdec.c
+@@ -24,6 +24,7 @@
+ #include "demux.h"
+ #include "internal.h"
+ #include "subtitles.h"
++#include "libavutil/avstring.h"
+ #include "libavutil/bprint.h"
+ #include "libavutil/intreadwrite.h"
+ 
+@@ -126,6 +127,130 @@
+     return 0;
+ }
+ 
++// YouTube SRT exports often alternate A, A/B, B/C, C/D with brief
++// single-line repeats between updates. Work on the sorted millisecond
++// packets so seeking and playback see the same captions.
++typedef struct {
++    const uint8_t *first, *last;
++    int first_len, last_len;
++} Caption;
++
++static int caption_lines(const AVPacket *pkt, Caption *lines)
++{
++    const uint8_t *start = pkt->data, *end, *split;
++
++    if (pkt->size <= 0 || pkt->side_data_elems || pkt->pts < 0 ||
++        pkt->duration <= 0 || pkt->duration > INT64_MAX - pkt->pts)
++        return 0;
++
++    end = start + pkt->size;
++    while (start < end && av_isspace(*start))
++        start++;
++    while (start < end && av_isspace(end[-1]))
++        end--;
++    if (start == end)
++        return 0;
++
++    lines->first = start;
++    split = memchr(start, '\n', end - start);
++    if (!split) {
++        lines->last = start;
++        lines->first_len = lines->last_len = end - start;
++        return 1;
++    }
++
++    lines->last = split + 1;
++    if (memchr(lines->last, '\n', end - lines->last))
++        return 0;
++    while (split > start && av_isspace(split[-1]))
++        split--;
++    while (lines->last < end && av_isspace(*lines->last))
++        lines->last++;
++    lines->first_len = split - start;
++    lines->last_len = end - lines->last;
++    return 2;
++}
++
++static int rolling_end(AVPacket **subs, int count)
++{
++    Caption prev, next;
++    int initial = caption_lines(subs[0], &prev);
++    int pairs = initial == 2;
++    int i, repeat = 0;
++
++    if (!initial)
++        return 1;
++    for (i = 1; i < count; i++) {
++        const AVPacket *a = subs[i - 1], *b = subs[i];
++        int n = caption_lines(b, &next);
++        int64_t gap;
++
++        if (!n || b->pts <= a->pts)
++            break;
++        gap = b->pts - (a->pts + a->duration);
++        // Allow timestamp rounding and the short single-line transitions
++        // found in auto-generated SRT, but never span a pause.
++        if (gap < -1 || gap > 20 ||
++            (n == 1 && (repeat || b->duration > 150)) ||
++            next.first_len != prev.last_len ||
++            memcmp(next.first, prev.last, prev.last_len))
++            break;
++        repeat = n == 1;
++        pairs += n == 2;
++        prev = next;
++    }
++
++    // A single shared line between two ordinary cues is not enough.
++    return pairs >= 2 && i >= 3 ? i : 1;
++}
++
++static void group_rolling_captions(FFDemuxSubtitlesQueue *q)
++{
++    int read = 0, written = 0;
++    AVPacket **subs = q->subs;
++
++    while (read < q->nb_subs) {
++        int end = read + rolling_end(subs + read, q->nb_subs - read);
++        Caption lines = { 0 };
++        int single;
++
++        subs[written++] = subs[read++];
++        if (read == end)
++            continue;
++        single = caption_lines(subs[written - 1], &lines) == 1;
++
++        while (read < end) {
++            AVPacket *pkt = subs[read++];
++            AVPacket *prev = subs[written - 1];
++            int64_t stop = pkt->pts + pkt->duration;
++
++            if (caption_lines(pkt, &lines) == 1) {
++                // Brief repeat of the last line between two updates.
++                prev->duration = stop - prev->pts;
++                av_packet_free(&pkt);
++            } else if (single) {
++                // A followed by A/B: use both lines from the start of A.
++                pkt->pts = prev->pts;
++                pkt->duration = stop - pkt->pts;
++                av_packet_free(&prev);
++                subs[written - 1] = pkt;
++                single = 0;
++            } else {
++                // A/B followed by B/C: start the next pair with C.
++                // The AVBufferRef retains the allocation and end padding.
++                int skip = lines.last - pkt->data;
++                prev->duration = pkt->pts - prev->pts;
++                pkt->data += skip;
++                pkt->size -= skip;
++                subs[written++] = pkt;
++                single = 1;
++            }
++        }
++    }
++    while (written < q->nb_subs)
++        subs[--q->nb_subs] = NULL;
++}
++
+ static int srt_read_header(AVFormatContext *s)
+ {
+     SRTContext *srt = s->priv_data;
+@@ -208,6 +333,7 @@
+     }
+ 
+     ff_subtitles_queue_finalize(s, &srt->q);
++    group_rolling_captions(&srt->q);
+ 
+ end:
+     av_bprint_finalize(&buf, NULL);

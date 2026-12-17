@@ -1,0 +1,45 @@
+1
+00:00:00,000 --> 00:00:01,990
+First line
+
+2
+00:00:01,990 --> 00:00:02,000
+First line
+
+3
+00:00:02,000 --> 00:00:03,990
+First line
+Second line
+
+4
+00:00:03,990 --> 00:00:04,000
+Second line
+
+5
+00:00:04,000 --> 00:00:05,990
+Second line
+Third line
+
+6
+00:00:05,990 --> 00:00:06,000
+Third line
+
+7
+00:00:06,000 --> 00:00:08,000
+Third line
+Fourth line
+
+8
+00:00:08,000 --> 00:00:10,000
+Fourth line
+Fifth line
+
+9
+00:00:11,000 --> 00:00:13,000
+Ordinary subtitle
+Shared line
+
+10
+00:00:13,000 --> 00:00:15,000
+Shared line
+Another subtitle
