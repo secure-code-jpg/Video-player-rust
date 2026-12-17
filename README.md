@@ -61,6 +61,16 @@ must be at most 16 MiB at selection, and up to four can be opened per video.
 Each new video starts with subtitles off. Rendering uses fonts available
 through Fontconfig. Embedded fonts are disabled.
 
+The Flatpak groups rolling YouTube captions in external SRT files into
+two-line blocks during playback. The original file stays unchanged.
+Embedded tracks and ASS/SSA files keep their original timing.
+
+To check this, load [rolling-captions.srt](docs/rolling-captions.srt) at
+the start of a video. Lines one and two should appear together from 0–4 s,
+then three and four from 4–8 s, then line five alone from 8–10 s. Seek
+back to 5 s to check the second pair. The two ordinary cues at 11 s and
+13 s should still share a line.
+
 The Subtitles menu shows the current timing offset. Press **Y** to show
 subtitles 200 ms sooner or **U** to show them 200 ms later. The offset resets
 when another video opens.

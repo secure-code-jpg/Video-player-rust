@@ -118,6 +118,10 @@
                     "type": "archive",
                     "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
                     "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+                },
+                {
+                    "type": "patch",
+                    "path": "ffmpeg-rolling-captions.patch"
                 }
             ],
             "post-install": [
