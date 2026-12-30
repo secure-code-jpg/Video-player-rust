@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::{
-    ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void},
+    ffi::{CStr, c_char, c_int, c_uint, c_ulong, c_void},
     fs::File,
     io::{self, Write},
     mem::ManuallyDrop,
@@ -30,7 +30,15 @@ const MPV_EVENT_NONE: c_uint = 0;
 const MPV_EVENT_SHUTDOWN: c_uint = 1;
 const MPV_EVENT_GET_PROPERTY_REPLY: c_uint = 3;
 const MPV_EVENT_COMMAND_REPLY: c_uint = 5;
+const MPV_EVENT_START_FILE: c_uint = 6;
+const MPV_EVENT_END_FILE: c_uint = 7;
+const MPV_EVENT_FILE_LOADED: c_uint = 8;
+const MPV_EVENT_IDLE: c_uint = 11;
 const MPV_EVENT_TICK: c_uint = 14;
+const MPV_EVENT_VIDEO_RECONFIG: c_uint = 17;
+const MPV_EVENT_AUDIO_RECONFIG: c_uint = 18;
+const MPV_EVENT_SEEK: c_uint = 20;
+const MPV_EVENT_PLAYBACK_RESTART: c_uint = 21;
 const MPV_EVENT_PROPERTY_CHANGE: c_uint = 22;
 const MPV_EVENT_QUEUE_OVERFLOW: c_uint = 24;
 const MPV_FORMAT_NONE: c_int = 0;
@@ -56,10 +64,6 @@ const SUBTITLE_POLICY_REPLY: u64 = 7;
 const RESUME_REPLY: u64 = 8;
 const STOP_REPLY: u64 = 9;
 const NO_VIDEO: &str = "No playable video. Open an MP4 or MKV with H.264, HEVC or AV1 video.";
-const MPV_EVENT_END_FILE: c_uint = 7;
-const MPV_EVENT_FILE_LOADED: c_uint = 8;
-const MPV_EVENT_PLAYBACK_RESTART: c_uint = 21;
-const MPV_EVENT_IDLE: c_uint = 11;
 const MPV_END_FILE_REASON_ERROR: c_uint = 4;
 const MPV_ERROR_NOTHING_TO_PLAY: c_int = -16;
 const MPV_ERROR_UNKNOWN_FORMAT: c_int = -17;
@@ -540,6 +544,14 @@ unsafe extern "C" fn resolve_gl(context: *mut c_void, name: *const c_char) -> *m
     }
 }
 
+// libmpv copies command arguments and property names before returning.
+fn mpv_arg<'a>(buffer: &'a mut [u8], value: std::fmt::Arguments<'_>) -> io::Result<&'a CStr> {
+    let mut output = &mut *buffer;
+    write!(output, "{value}\0")?;
+    let remaining = output.len();
+    CStr::from_bytes_with_nul(&buffer[..buffer.len() - remaining]).map_err(io::Error::other)
+}
+
 impl WindowContext {
     pub(super) fn new(
         client: Client,
@@ -614,7 +626,8 @@ impl WindowContext {
     }
 
     pub(crate) fn act(&mut self, action: Action) -> io::Result<()> {
-        let parameter;
+        // Even f64::MAX fits with 309 integer digits, a decimal point and six decimals.
+        let mut buffer = [0; 320];
         let (command, argument, value) = match action {
             Action::TogglePause => (c"cycle", c"pause", None),
             Action::SeekBack => (c"seek", c"-5", Some(c"relative")),
@@ -626,24 +639,26 @@ impl WindowContext {
                         "Invalid seek position.",
                     ));
                 }
-                parameter = CString::new(format!("{seconds:.6}")).map_err(io::Error::other)?;
-                (c"seek", parameter.as_c_str(), Some(c"absolute+exact"))
+                let position = mpv_arg(&mut buffer, format_args!("{seconds:.6}"))?;
+                (c"seek", position, Some(c"absolute+exact"))
             }
             Action::ChangeVolume(change) => {
-                parameter = CString::new(change.to_string()).map_err(io::Error::other)?;
-                (c"add", c"volume", Some(parameter.as_c_str()))
+                let delta = mpv_arg(&mut buffer, format_args!("{change}"))?;
+                (c"add", c"volume", Some(delta))
             }
             Action::ToggleMute => (c"cycle", c"mute", None),
             Action::Speed(percent) => {
-                parameter = CString::new(format!("{}.{:02}", percent / 100, percent % 100))
-                    .map_err(io::Error::other)?;
-                (c"set", c"speed", Some(parameter.as_c_str()))
+                let speed = mpv_arg(
+                    &mut buffer,
+                    format_args!("{}.{:02}", percent / 100, percent % 100),
+                )?;
+                (c"set", c"speed", Some(speed))
             }
             Action::ShiftSubtitles(milliseconds) => {
                 // libmpv uses seconds, with a negative delay advancing the cue.
                 let seconds = f64::from(milliseconds) / 1000.0;
-                parameter = CString::new(format!("{seconds:.3}")).map_err(io::Error::other)?;
-                (c"add", c"sub-delay", Some(parameter.as_c_str()))
+                let delta = mpv_arg(&mut buffer, format_args!("{seconds:.3}"))?;
+                (c"add", c"sub-delay", Some(delta))
             }
         };
         // Pause uses the observed property to show a plain-language message.
@@ -698,8 +713,9 @@ impl WindowContext {
             }
             self.properties_observed = true;
         }
-        let uri = CString::new(format!("fd://{}", media.as_raw_fd())).map_err(io::Error::other)?;
-        self.client.load(&uri)?;
+        let mut buffer = [0; 32];
+        let uri = mpv_arg(&mut buffer, format_args!("fd://{}", media.as_raw_fd()))?;
+        self.client.load(uri)?;
         self.client.start_paused = start_paused;
         self.client.tracks.invalidate();
         self.video.pending = Some(PendingVideo::AwaitingReply(media));
@@ -761,9 +777,9 @@ impl WindowContext {
             .as_ref()
             .filter(|_| !tracks.playback_ended)
             .ok_or_else(|| io::Error::other("Playback ended before the track could be added."))?;
-        let uri = CString::new(format!("fd://{}", file.as_raw_fd())).map_err(io::Error::other)?;
-        self.client
-            .queue_command(reply, &[command, &uri, c"select"])
+        let mut buffer = [0; 32];
+        let uri = mpv_arg(&mut buffer, format_args!("fd://{}", file.as_raw_fd()))?;
+        self.client.queue_command(reply, &[command, uri, c"select"])
     }
 
     pub(crate) fn tracks(&mut self, kind: TrackKind) -> TrackList<'_> {
@@ -794,12 +810,12 @@ impl WindowContext {
             TrackKind::Subtitle => (SELECT_SUBTITLE_REPLY, c"sid"),
             TrackKind::Audio => (SELECT_AUDIO_REPLY, c"aid"),
         };
+        let mut buffer = [0; 32];
         let value = match track {
-            Some(id) => CString::new(id.to_string()).map_err(io::Error::other)?,
-            None => c"no".to_owned(),
+            Some(id) => mpv_arg(&mut buffer, format_args!("{id}"))?,
+            None => c"no",
         };
-        self.client
-            .queue_command(reply, &[c"set", property, &value])
+        self.client.queue_command(reply, &[c"set", property, value])
     }
 
     pub(crate) fn next_event(&mut self) -> io::Result<Event> {
@@ -985,13 +1001,22 @@ impl Client {
                 "Could not initialize the libmpv client ({result})."
             )));
         }
-        // SAFETY: The client is live. Disabling delivery of the legacy tick
-        // event leaves property notifications and the render callback active.
-        let result = unsafe { mpv_request_event(self.handle.as_ptr(), MPV_EVENT_TICK, 0) };
-        if result < 0 {
-            return Err(io::Error::other(format!(
-                "Could not disable duplicate playback ticks ({result})."
-            )));
+        // libmpv updates observed properties independently of raw event delivery.
+        // Keep PLAYBACK_RESTART for verification of the first decoded frame.
+        for event in [
+            MPV_EVENT_START_FILE,
+            MPV_EVENT_TICK,
+            MPV_EVENT_VIDEO_RECONFIG,
+            MPV_EVENT_AUDIO_RECONFIG,
+            MPV_EVENT_SEEK,
+        ] {
+            // SAFETY: The client is initialized and these are valid libmpv event IDs.
+            let result = unsafe { mpv_request_event(self.handle.as_ptr(), event, 0) };
+            if result < 0 {
+                return Err(io::Error::other(format!(
+                    "Could not disable unused playback event {event} ({result})."
+                )));
+            }
         }
         // SAFETY: The callback data is a stable Arc address and remains valid
         // until Drop unregisters the callback under libmpv's wakeup lock.
@@ -1140,10 +1165,7 @@ impl Client {
             Field::External => ("external", MPV_FORMAT_FLAG),
         };
         let mut buffer = [0u8; 32];
-        if write!(&mut buffer[..], "{prefix}/{field}").is_err() {
-            return false;
-        }
-        let Ok(name) = CStr::from_bytes_until_nul(&buffer) else {
+        let Ok(name) = mpv_arg(&mut buffer, format_args!("{prefix}/{field}")) else {
             return false;
         };
         Self::request_property(handle, id, name, format)
@@ -1420,9 +1442,22 @@ impl Drop for Client {
 mod tests {
     use super::{
         Decoder, Event, EventProperty, MPV_FORMAT_DOUBLE, PendingVideo, SUBTITLE_DELAY_PROPERTY,
-        Value, VideoCheck, VideoDescriptors, Wakeup, decoder_from_mpv, property_event,
+        Value, VideoCheck, VideoDescriptors, Wakeup, decoder_from_mpv, mpv_arg, property_event,
     };
     use std::{fs::File, io, os::fd::AsRawFd, ptr};
+
+    #[test]
+    fn playback_arguments_require_a_complete_c_string() -> io::Result<()> {
+        let mut buffer = [0; 7];
+        assert_eq!(
+            mpv_arg(&mut buffer, format_args!("{:.3}", -0.2))?,
+            c"-0.200"
+        );
+        assert_eq!(mpv_arg(&mut buffer, format_args!("{}", 5))?, c"5");
+        assert!(mpv_arg(&mut buffer, format_args!("1234567")).is_err());
+        assert!(mpv_arg(&mut buffer, format_args!("1\0x")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn video_needs_a_supported_decoder_and_a_frame_from_the_same_load() {

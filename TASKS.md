@@ -898,6 +898,9 @@ The source audit removed duplicate render wake-ups, reused the paint callback,
 bounded native event work per UI pass, suspended timeline observations while
 controls are hidden, and deferred subtitle metadata queries until menu use.
 Frame-only wakeups also skip polling the libmpv client event queue.
+The player filters unused libmpv events, formats command arguments in bounded
+stack buffers and targets the single window directly for repaints. Audio and
+subtitle menus lay out only the rows in and around the visible area.
 Video loads now use asynchronous commands. Idle libmpv rendering resources
 are explicitly released, and bilinear chroma sampling avoids a separate
 full-resolution upscaling pass. The installed playback and long-session measurements
