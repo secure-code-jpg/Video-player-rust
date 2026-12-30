@@ -16,7 +16,7 @@ use std::{
 
 use eframe::{
     egui,
-    egui::{Key, Modifiers},
+    egui::{Key, Modifiers, emath::GuiRounding as _},
     egui_glow::CallbackFn,
 };
 use protocol::{Incoming, Message, SelectionError, Sender};
@@ -44,8 +44,12 @@ const VOLUME_STEP: i8 = 5;
 const SUBTITLE_STEP_MS: i32 = 200;
 const SCROLL_POINTS_PER_STEP: f32 = 40.0;
 const MAX_SCROLL_STEPS: i8 = 100 / VOLUME_STEP;
-// In the pinned egui, a zero-delay request also schedules a second pass.
-const PLAYBACK_PASS_DELAY: Duration = Duration::from_micros(1);
+
+fn request_playback_pass(context: &egui::Context) {
+    // A zero delay also schedules a second pass. Targeting the only viewport
+    // directly saves a separate egui lock to look up its ID on every frame.
+    context.request_repaint_after_for(Duration::from_micros(1), egui::ViewportId::ROOT);
+}
 
 pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
     thread::scope(|scope| {
@@ -100,7 +104,7 @@ pub(crate) fn run(control: &impl AsFd) -> io::Result<()> {
                         if let Err(failure) = result
                             && error.set(failure).is_ok()
                         {
-                            context.request_repaint_after(PLAYBACK_PASS_DELAY);
+                            request_playback_pass(&context);
                         }
                     }))
                 };
@@ -230,7 +234,7 @@ fn monitor(
             repaint |= wakeup.acknowledge()?;
         }
         if repaint {
-            context.request_repaint_after(PLAYBACK_PASS_DELAY);
+            request_playback_pass(context);
         }
     }
 }
@@ -537,9 +541,9 @@ impl PlayerWindow<'_> {
         if !self.fullscreen || over_controls || self.selecting {
             return;
         }
-        let screen = ui.ctx().content_rect();
         if ui.input(|input| {
             input.pointer.hover_pos().is_some_and(|position| {
+                let screen = input.content_rect().round_ui();
                 screen.contains(position)
                     && !screen.shrink(FULLSCREEN_CURSOR_EDGE).contains(position)
             })
@@ -597,7 +601,8 @@ impl PlayerWindow<'_> {
             self.notification = None;
         } else {
             // Reuse the same absolute deadline across playback frames.
-            ui.ctx().request_repaint_after(notice.expires - now);
+            ui.ctx()
+                .request_repaint_after_for(notice.expires - now, egui::ViewportId::ROOT);
         }
     }
 
@@ -757,7 +762,7 @@ impl eframe::App for PlayerWindow<'_> {
             remaining -= 1;
         }
         if remaining == 0 {
-            context.request_repaint_after(PLAYBACK_PASS_DELAY);
+            request_playback_pass(context);
         }
         if context.input(|input| input.viewport().visible() == Some(false)) {
             self.observe_position(context, false);
@@ -809,10 +814,10 @@ impl eframe::App for PlayerWindow<'_> {
 
         let now = Instant::now();
         let popup_open = egui::Popup::is_any_open(ui.ctx());
-        let automatically_hidden = self
-            .controls_deadline
-            .is_some_and(|deadline| now >= deadline);
         if key_pressed {
+            let automatically_hidden = self
+                .controls_deadline
+                .is_some_and(|deadline| now >= deadline);
             self.keyboard(ui.ctx(), automatically_hidden, popup_open);
         }
 
@@ -832,7 +837,8 @@ impl eframe::App for PlayerWindow<'_> {
             .and_then(|deadline| deadline.checked_duration_since(now))
             && !remaining.is_zero()
         {
-            ui.ctx().request_repaint_after(remaining);
+            ui.ctx()
+                .request_repaint_after_for(remaining, egui::ViewportId::ROOT);
         }
         let hide_playback_controls = (self.controls_hidden || automatically_hidden)
             && !self.selecting
@@ -942,25 +948,26 @@ impl eframe::App for PlayerWindow<'_> {
 
 fn track_list(ui: &mut egui::Ui, tracks: &[MediaTrack], active: Selection) -> Option<i64> {
     let height = (ui.ctx().content_rect().height() - 112.0).clamp(36.0, 160.0);
+    let row_height = ui.spacing().interact_size.y;
     let mut selection = None;
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, |ui| {
-            for track in tracks {
+    egui::ScrollArea::vertical().max_height(height).show_rows(
+        ui,
+        row_height,
+        tracks.len(),
+        |ui, rows| {
+            for track in &tracks[rows] {
                 let kind = if track.external { "External" } else { "Track" };
-                let mut label = format!("{kind} {}", track.id);
-                if let Some(language) = &track.language {
-                    label.push_str(" · ");
-                    label.push_str(language);
-                }
-                if ui
-                    .selectable_label(active == Selection::Track(track.id), label)
-                    .clicked()
-                {
+                let label = match &track.language {
+                    Some(language) => format!("{kind} {} · {language}", track.id),
+                    None => format!("{kind} {}", track.id),
+                };
+                let button = egui::Button::selectable(active == Selection::Track(track.id), label);
+                if ui.add(button.truncate()).clicked() {
                     selection = Some(track.id);
                 }
             }
-        });
+        },
+    );
     selection
 }
 
