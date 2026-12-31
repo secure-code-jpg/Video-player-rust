@@ -6,15 +6,13 @@ The trusted launcher uses the desktop FileChooser portal to obtain access to use
 
 The project is in initial development. See [TASKS.md](TASKS.md) for the implementation roadmap.
 
-## Download a GitHub Actions build
+## Download the Flatpak
 
-The **Build Flatpak** workflow builds x86-64 bundles when the source or
-packaging changes on `main`. Open a successful run and download
-**video-player-flatpak-x86_64** under **Artifacts**. To start a build from
-GitHub, select **Run workflow** on the workflow page.
-[Build Flatpak runs](https://github.com/secure-code-jpg/Video-player-rust/actions/workflows/build-flatpak.yml)
+Download `video-player.flatpak` and `video-player.flatpak.sha256` from the [latest release](https://github.com/secure-code-jpg/Video-player-rust/releases/latest). Save them together and run `sha256sum -c video-player.flatpak.sha256` before installation.
 
-Extract the archive and run these commands from the extracted directory.
+For a development build, open [Build Flatpak](https://github.com/secure-code-jpg/Video-player-rust/actions/workflows/build-flatpak.yml) and select **Run workflow**. Leave **release_tag** blank. Extract the single `video-player.flatpak` file from the resulting ZIP. Maintainers can publish both release downloads by running the workflow on `main` with a new version tag such as `v2.0`.
+
+Run these commands from the directory containing the Flatpak.
 
 ```sh
 flatpak install --user --reinstall ./video-player.flatpak

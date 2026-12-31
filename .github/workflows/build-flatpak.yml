@@ -1,72 +1,110 @@
 name: Build Flatpak
 
 on:
-    push:
-        branches: [main]
-        paths:
-            - .github/workflows/build-flatpak.yml
-            - Cargo.lock
-            - Cargo.toml
-            - LICENSE
-            - crates/**
-            - flatpak/**
-    workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional new release tag on main (e.g. v1.2.3). Leave empty for a build only.'
+        required: false
+        type: string
 
 permissions:
-    contents: read
+  contents: read
 
 jobs:
-    build:
-        runs-on: ubuntu-24.04
-        timeout-minutes: 30
-        steps:
-            - name: Check out the source
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+  build:
+    outputs:
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
+      artifact_digest: ${{ steps.bundle.outputs.artifact-digest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-            - name: Set up Flatpak 1.18.6 and Flatpak Builder
-              run: |
-                  sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-                  sudo apt-get update
-                  sudo apt-get build-dep -y flatpak
-                  sudo apt-get install -y --no-install-recommends \
-                      appstream dbus-daemon desktop-file-utils elfutils flatpak flatpak-builder \
-                      libgdk-pixbuf2.0-bin librsvg2-common meson ninja-build
-                  gdk-pixbuf-thumbnailer -s 128 \
-                      flatpak/io.github.secure_code_jpg.VideoPlayer.svg "$RUNNER_TEMP/video-player-icon.png"
-                  git clone --depth 1 --branch 1.18.6 --recurse-submodules --shallow-submodules \
-                      https://github.com/flatpak/flatpak.git "$RUNNER_TEMP/flatpak"
-                  cd "$RUNNER_TEMP/flatpak"
-                  test "$(git rev-parse HEAD)" = 7a986ba376d9e2fd8857b0afcdf5d171ef733b1f
-                  meson setup --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
-                      -Dselinux_module=disabled -Ddbus_config_dir=/usr/share/dbus-1/system.d \
-                      -Dprivileged_group=sudo -Drun_media_dir=/media \
-                      -Dsystemdsystemunitdir=/lib/systemd/system \
-                      -Dsystemdsystemenvgendir=/lib/systemd/system-environment-generators \
-                      -Dsystem_helper_user=_flatpak -Dgtkdoc=disabled _build
-                  meson compile -C _build
-                  sudo meson install -C _build
-                  sudo ldconfig
-                  test "$(flatpak --version)" = "Flatpak 1.18.6"
+      - name: Set up Flatpak 1.18.6 and Flatpak Builder
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get build-dep -y flatpak
+          sudo apt-get install -y --no-install-recommends \
+              appstream dbus-daemon desktop-file-utils elfutils flatpak flatpak-builder \
+              libgdk-pixbuf2.0-bin librsvg2-common meson ninja-build
+          gdk-pixbuf-thumbnailer -s 128 \
+              flatpak/io.github.secure_code_jpg.VideoPlayer.svg "$RUNNER_TEMP/video-player-icon.png"
+          git clone --depth 1 --branch 1.18.6 --recurse-submodules --shallow-submodules \
+              https://github.com/flatpak/flatpak.git "$RUNNER_TEMP/flatpak"
+          cd "$RUNNER_TEMP/flatpak"
+          test "$(git rev-parse HEAD)" = 7a986ba376d9e2fd8857b0afcdf5d171ef733b1f
+          meson setup --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+              -Dselinux_module=disabled -Ddbus_config_dir=/usr/share/dbus-1/system.d \
+              -Dprivileged_group=sudo -Drun_media_dir=/media \
+              -Dsystemdsystemunitdir=/lib/systemd/system \
+              -Dsystemdsystemenvgendir=/lib/systemd/system-environment-generators \
+              -Dsystem_helper_user=_flatpak -Dgtkdoc=disabled _build
+          meson compile -C _build
+          sudo meson install -C _build
+          sudo ldconfig
+          test "$(flatpak --version)" = "Flatpak 1.18.6"
 
-            - name: Build the x86-64 bundle
-              run: |
-                  dbus-run-session -- bash -euo pipefail <<'BUILD'
-                  app_id=io.github.secure_code_jpg.VideoPlayer
-                  flathub=https://flathub.org/repo/flathub.flatpakrepo
-                  flatpak remote-add --user --if-not-exists flathub "$flathub"
-                  flatpak-builder --user --install-deps-from=flathub --arch=x86_64 \
-                      --disable-rofiles-fuse --repo="$RUNNER_TEMP/flatpak-repo" \
-                      "$RUNNER_TEMP/flatpak-app" "flatpak/$app_id.json"
-                  flatpak build-bundle --runtime-repo="$flathub" \
-                      "$RUNNER_TEMP/flatpak-repo" video-player.flatpak "$app_id"
-                  BUILD
+      - name: Build the x86-64 bundle
+        run: |
+          dbus-run-session -- bash -euo pipefail <<'BUILD'
+          app_id=io.github.secure_code_jpg.VideoPlayer
+          flathub=https://flathub.org/repo/flathub.flatpakrepo
+          flatpak remote-add --user --if-not-exists flathub "$flathub"
+          flatpak-builder --user --install-deps-from=flathub --arch=x86_64 \
+              --disable-rofiles-fuse --repo="$RUNNER_TEMP/flatpak-repo" \
+              "$RUNNER_TEMP/flatpak-app" "flatpak/$app_id.json"
+          flatpak build-bundle --runtime-repo="$flathub" \
+              "$RUNNER_TEMP/flatpak-repo" video-player.flatpak "$app_id"
+          BUILD
+      - name: Upload only the Linux x86_64 Flatpak
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plain-video-linux-x86_64
+          path: video-player.flatpak
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-            - name: Upload the bundle
-              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-              with:
-                  name: video-player-flatpak-x86_64
-                  path: video-player.flatpak
-                  if-no-files-found: error
-                  compression-level: 0
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish this build with a separate SHA-256 download
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          FILE: video-player.flatpak
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[1-9][0-9]*[.][0-9]+([.][0-9]+)?$ ]] || { echo 'Use v1.0 or higher.'; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" > build.zip
+          echo "$DIGEST  build.zip" | sha256sum -c -
+          test "$(unzip -Z1 build.zip)" = "$FILE"
+          unzip -p build.zip "$FILE" > "$FILE"
+          test -s "$FILE"
+          sha256sum "$FILE" > "$FILE.sha256"
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
+          gh release create "$TAG" "$FILE" "$FILE.sha256" --target "$GITHUB_SHA" \
+            --title "$TAG" --notes "Linux x86_64 Flatpak. Verify with sha256sum -c $FILE.sha256"
