@@ -31,8 +31,8 @@ raw-window-handle 0.6.2. Rust 1.101.0 is pinned in both the toolchain
 file and Flatpak build, with archive hashes from the official Rust release
 manifest. The registry resolver generated the lockfile and the launcher
 and protocol targets compiled in [GitHub Actions](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/53150738313).
-All 331 locked registry packages have matching vendored source entries and
-checksums. Native playback dependencies and the runtime branch remain unchanged.
+The build generates vendored source entries and checksums for all 331
+locked registry packages from Cargo.lock. Native playback dependencies and the runtime branch remain unchanged.
 A full installed playback and current advisory review are separate from this
 dependency refresh.
 
