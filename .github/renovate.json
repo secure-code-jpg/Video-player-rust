@@ -1,0 +1,11 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>secure-code-jpg/rss-rust//.github/renovate.json"],
+  "packageRules": [
+    {
+      "matchDatasources": ["rust-version"],
+      "automerge": false,
+      "prBodyNotes": ["Update the Flatpak compiler version check and Rust archive pins together. Verify the SHA-256 values against the official Rust release manifest before merging."]
+    }
+  ]
+}
