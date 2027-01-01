@@ -1,6 +1,7 @@
 /target/
 /.flatpak-build/
 /.flatpak-builder/
+/flatpak/cargo-sources.json
 /video-player.flatpak
 *.tmp
 *~

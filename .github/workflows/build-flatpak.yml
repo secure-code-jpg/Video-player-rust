@@ -29,6 +29,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Generate offline crate sources from Cargo.lock
+        run: python3 -I tools/cargo-sources.py
+
       - name: Set up Flatpak 1.18.6 and Flatpak Builder
         run: |
           sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
