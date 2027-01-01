@@ -28,7 +28,7 @@ if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
     exit 2
 fi
 
-for command in flatpak flatpak-builder flock; do
+for command in flatpak flatpak-builder flock python3; do
     if ! command -v "$command" >/dev/null; then
         printf 'Install %s before building the Flatpak.\n' "$command" >&2
         exit 1
@@ -45,6 +45,7 @@ if ! flock -n 9; then
     exit 1
 fi
 
+python3 -I tools/cargo-sources.py
 flatpak-builder --user --install-deps-from=flathub --force-clean --jobs="$jobs" \
     "$work/app" "flatpak/$app.json"
 flatpak build-export "${export_options[@]}" '--exclude=/lib/debug/*' \

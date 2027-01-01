@@ -34,6 +34,10 @@ Use an x86-64 Linux Wayland session, `flatpak-builder`, and a kernel with Landlo
 flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 ```
 
+The build script uses Python 3.11+ (standard library only) to generate
+`flatpak/cargo-sources.json` from `Cargo.lock`. Flatpak Builder verifies each
+crate against its locked SHA-256 before Cargo builds offline.
+
 From the checkout, build and install after each source update.
 
 ```sh
