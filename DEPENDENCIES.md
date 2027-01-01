@@ -23,6 +23,22 @@ This registry records the project’s Rust, runtime and bundled playback depende
 
 Prefer maintained runtime libraries. Record the resolved versions, build options and licence notices before distributing binaries.
 
+## Stable dependency refresh on 1 January 2027
+
+The new exact direct pins are eframe 0.38.1, zbus 6.12.0, zruntime
+0.3.1, rustix 1.1.7, libc 0.2.192, url 2.5.9, landlock 0.4.8 and
+raw-window-handle 0.6.2. Rust 1.101.0 is pinned in both the toolchain
+file and Flatpak build, with archive hashes from the official Rust release
+manifest. The registry resolver generated the lockfile and the launcher
+and protocol targets compiled in [GitHub Actions](https://github.com/secure-code-jpg/Video-player-rust/actions/runs/53150738313).
+The build generates vendored source entries and checksums for all 331
+locked registry packages from Cargo.lock. Native playback dependencies and the runtime branch remain unchanged.
+A full installed playback and current advisory review are separate from this
+dependency refresh.
+
+The following earlier inventories record their original review results, not
+the updated dependency graph.
+
 ## Stable release review on 11 December 2026
 
 All seven direct Rust pins matched crates.io's latest stable versions. The

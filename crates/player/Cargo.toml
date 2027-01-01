@@ -9,9 +9,9 @@ publish = false
 workspace = true
 
 [dependencies]
-eframe = { version = "=0.38.0", default-features = false, features = ["wayland", "glow", "default_fonts"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["wayland", "glow", "default_fonts"] }
 landlock = { version = "=0.4.8", default-features = false }
-libc = { version = "=0.2.191", default-features = false }
+libc = { version = "=0.2.192", default-features = false }
 protocol = { path = "../protocol" }
 raw-window-handle = { version = "=0.6.2", default-features = false }
-rustix = { version = "=1.1.6", default-features = false, features = ["event", "fs", "net", "std"] }
+rustix = { version = "=1.1.7", default-features = false, features = ["event", "fs", "net", "std"] }
